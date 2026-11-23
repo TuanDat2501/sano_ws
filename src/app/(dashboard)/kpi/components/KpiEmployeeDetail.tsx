@@ -1,6 +1,6 @@
 "use client";
 
-import { Clock, CheckCircle, Tv, Target, LayoutList, RefreshCw, XCircle, ExternalLink, Briefcase } from "lucide-react";
+import { CheckCircle2, Tv, Target, LayoutList, RefreshCw, ExternalLink } from "lucide-react";
 import { getProgressColor, InlineLoading } from "../utils";
 
 export default function KpiEmployeeDetail({ activeKpi, isLoading }: { activeKpi: any, isLoading: boolean }) {
@@ -65,20 +65,21 @@ export default function KpiEmployeeDetail({ activeKpi, isLoading }: { activeKpi:
     };
 
     // Hàm lấy nhãn Khâu (Job Category) cho phần Giao KPI
-    // Hàm lấy nhãn Khâu (Job Category) cho phần Giao KPI
     const getJobCategoryBadge = (categoryStr: string) => {
         switch (categoryStr) {
             case 'CONTENT': 
-                return { text: "✍️ KỊCH BẢN", color: "text-orange-700 bg-orange-100 border-orange-200" }; // Sửa ở đây
+                return { text: "✍️ KỊCH BẢN", color: "text-orange-700 bg-orange-100 border-orange-200" };
             case 'EDIT': 
             case 'EDITOR': 
-                return { text: "🎬 DỰNG VIDEO", color: "text-blue-700 bg-blue-100 border-blue-200" }; // Sửa ở đây
+                return { text: "🎬 DỰNG VIDEO", color: "text-blue-700 bg-blue-100 border-blue-200" };
             case 'ANIMATION': 
             case 'ANIMATOR': 
-                return { text: "✨ CHUYỂN ĐỘNG", color: "text-purple-700 bg-purple-100 border-purple-200" }; // Sửa ở đây
+                return { text: "✨ CHUYỂN ĐỘNG", color: "text-purple-700 bg-purple-100 border-purple-200" };
             case 'PUBLISH': 
             case 'PUBLISHER': 
-                return { text: "🚀 QUẢN LÝ KÊNH", color: "text-rose-700 bg-rose-100 border-rose-200" }; // Sửa ở đây
+                return { text: "🚀 QUẢN LÝ KÊNH", color: "text-rose-700 bg-rose-100 border-rose-200" };
+            case 'MANUAL':
+                return { text: "GÁN THỦ CÔNG", color: "text-emerald-700 bg-emerald-100 border-emerald-200" };
             default:
                 return { text: "CHUNG", color: "text-slate-700 bg-slate-100 border-slate-200" };
         }
@@ -122,258 +123,156 @@ export default function KpiEmployeeDetail({ activeKpi, isLoading }: { activeKpi:
         return cleanAndExtractUrl(rawLink);
     };
 
+    const overallPercent = Math.max(0, Number(activeKpi?.percent) || 0);
+    const formatNumber = (value: any) => (Number(value) || 0).toLocaleString("vi-VN");
+
     return (
-        <div className="flex flex-col lg:flex-row gap-4 md:gap-6 lg:gap-8 h-full min-h-0">
-            
-            {/* CỘT TRÁI: MỤC TIÊU & TIẾN ĐỘ TỔNG */}
-           <div className="w-full lg:w-1/3 flex flex-col gap-4 md:gap-6 shrink-0 lg:overflow-y-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
-                
-                <div className="bg-white rounded-xl md:rounded-2xl p-4 md:p-6 shadow-sm border border-slate-200 flex flex-col items-center justify-center py-6 md:py-8 min-h-[220px] shrink-0">
-                    {isLoading ? <InlineLoading /> : activeKpi && (
-                        <>
-                            <h3 className="font-black text-slate-800 text-sm md:text-base uppercase tracking-widest mb-6 text-center">Tiến độ tổng hợp</h3>
-                            <div className="relative w-32 h-32 sm:w-40 sm:h-40 flex items-center justify-center">
-                                <svg className="w-full h-full transform -rotate-90">
-                                    <circle cx="50%" cy="50%" r="42%" stroke="currentColor" strokeWidth="10%" fill="transparent" className="text-slate-100" />
-                                    <circle cx="50%" cy="50%" r="42%" stroke="currentColor" strokeWidth="10%" fill="transparent" strokeDasharray="264%" strokeDashoffset={`${264 - (Math.min(activeKpi.percent, 100) * 2.64)}%`} className={`transition-all duration-1000 ease-out ${getProgressColor(activeKpi.percent).split(' ')[1]}`} strokeLinecap="round"/>
-                                </svg>
-                                <div className="absolute inset-0 flex flex-col items-center justify-center">
-                                    <span className="text-2xl sm:text-3xl md:text-4xl font-black text-slate-800">{activeKpi.percent}%</span>
-                                </div>
-                            </div>
-                            
-                            <div className="flex flex-col gap-1 mt-6 text-center w-full">
-                                <p className="text-slate-500 font-bold text-xs md:text-sm flex justify-center gap-1.5 items-center">
-                                    Số Lượng Bài: <span className="text-slate-900 font-black">{activeKpi.actualValue} <span className="text-slate-400 font-medium text-xs">/ {activeKpi.targetValue}</span></span>
+        <div className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto bg-slate-50/50 p-1 md:gap-4 md:p-2">
+            {/* Tổng quan: chỉ số lớn, không dùng vòng tròn chiếm diện tích */}
+            <section className="shrink-0 rounded-xl border border-slate-200 bg-white p-4 shadow-sm md:p-5">
+                {isLoading ? <InlineLoading className="py-5" /> : !activeKpi ? (
+                    <p className="py-4 text-center text-sm text-slate-400">Chưa có dữ liệu KPI.</p>
+                ) : (
+                    <>
+                        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                            <h3 className="text-sm font-extrabold text-slate-800">Tổng quan KPI</h3>
+                            <span className={`rounded-full px-2.5 py-1 text-xs font-extrabold ${overallPercent >= 100 ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-blue-700'}`}>
+                                {formatNumber(overallPercent)}% hoàn thành
+                            </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                            <div className="rounded-lg bg-slate-50 px-3 py-3">
+                                <p className="mb-1 text-[11px] font-semibold text-slate-500">Sản phẩm</p>
+                                <p className="text-xl font-extrabold leading-none text-slate-900">
+                                    {formatNumber(activeKpi.actualValue)} <span className="text-sm font-semibold text-slate-400">/ {formatNumber(activeKpi.targetValue)}</span>
                                 </p>
-                                {(totalTargetMinutes > 0 || totalActualMinutes > 0) && (
-                                    <div className="inline-flex flex-col items-center mt-1 gap-1">
-                                        <p className="text-[11px] md:text-xs font-black text-blue-700 bg-blue-50 py-1.5 px-3 rounded-lg border border-blue-100">
-                                            Khối lượng (Phút): {totalActualMinutes} / {totalTargetMinutes > 0 ? totalTargetMinutes : '---'}
-                                        </p>
-                                        <span className="text-[10px] text-slate-400 font-medium">Phút thực tế lấy từ các sản phẩm đã nộp hợp lệ</span>
+                            </div>
+                            <div className="rounded-lg bg-slate-50 px-3 py-3">
+                                <p className="mb-1 text-[11px] font-semibold text-slate-500">Phút thực tế</p>
+                                <p className="text-xl font-extrabold leading-none text-slate-900">{formatNumber(totalActualMinutes)} <span className="text-xs font-semibold text-slate-400">phút</span></p>
+                            </div>
+                            <div className="col-span-2 rounded-lg bg-slate-50 px-3 py-3 sm:col-span-1">
+                                <p className="mb-1 text-[11px] font-semibold text-slate-500">Mục tiêu thời lượng</p>
+                                <p className="text-xl font-extrabold leading-none text-slate-900">{totalTargetMinutes > 0 ? formatNumber(totalTargetMinutes) : '—'} <span className="text-xs font-semibold text-slate-400">phút</span></p>
+                            </div>
+                        </div>
+                        <div className="mt-3 h-2 overflow-hidden rounded-full bg-slate-100" role="progressbar" aria-valuenow={Math.min(overallPercent, 100)} aria-valuemin={0} aria-valuemax={100} aria-label="Tiến độ KPI tổng hợp">
+                            <div className={`h-full rounded-full transition-all duration-500 ${getProgressColor(overallPercent).split(' ')[0]}`} style={{ width: `${Math.min(overallPercent, 100)}%` }} />
+                        </div>
+                    </>
+                )}
+            </section>
+
+            {/* Bố cục hai cột cân đối: chỉ tiêu và sản phẩm */}
+            <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-[minmax(320px,0.9fr)_minmax(0,1.6fr)] lg:gap-4">
+                <section className="flex min-h-[260px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm lg:min-h-0">
+                    <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-4 py-3.5">
+                        <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-800"><Target size={17} className="text-blue-600" /> Chỉ tiêu chi tiết</h3>
+                        <span className="rounded-md bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-500">{activeKpi?.targetDetails?.length || 0} chỉ tiêu</span>
+                    </div>
+                    <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3 md:p-4">
+                        {isLoading ? <InlineLoading className="py-6" /> : !activeKpi?.targetDetails?.length ? (
+                            <p className="py-8 text-center text-sm text-slate-400">Chưa có chỉ tiêu chi tiết phân bổ theo kênh.</p>
+                        ) : (
+                            <>
+                                {activeKpi.targetDetails.map((detail: any, idx: number) => {
+                                    const channelTargetMins = (Number(detail.targetCount) || 0) * (Number(detail.duration) || 0);
+                                    const actualDetailMinutes = Number(detail.actualMinutes) || 0;
+                                    const percent = channelTargetMins > 0 ? Math.max(0, Math.round((actualDetailMinutes / channelTargetMins) * 100)) : 0;
+                                    const jobBadge = getJobCategoryBadge(detail.jobCategory || detail.job);
+                                    return (
+                                        <div key={idx} className={`rounded-lg border p-3 ${detail.isRework ? 'border-rose-200 bg-rose-50/30' : 'border-slate-200 bg-white'}`}>
+                                            <div className="mb-2 flex items-start justify-between gap-2">
+                                                <div className="min-w-0">
+                                                    <div className="flex items-center gap-1.5">
+                                                        <Tv size={13} className="shrink-0 text-slate-400" />
+                                                        <span className="truncate text-xs font-extrabold text-slate-800" title={detail.channelName || 'Kênh chung'}>{detail.channelName || 'Kênh chung'}</span>
+                                                    </div>
+                                                    <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                                                        {(detail.jobCategory || detail.job) && <span className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${jobBadge.color}`}>{jobBadge.text}</span>}
+                                                        {detail.isRework && <span className="inline-flex items-center gap-1 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700"><RefreshCw size={10} /> Sửa lại</span>}
+                                                    </div>
+                                                </div>
+                                                <div className="shrink-0 text-right">
+                                                    <p className="text-sm font-extrabold text-slate-900">{formatNumber(detail.actualCount)} <span className="font-semibold text-slate-400">/ {formatNumber(detail.targetCount)} bài</span></p>
+                                                    <p className="mt-0.5 text-[11px] font-semibold text-slate-500">{formatNumber(actualDetailMinutes)} / {formatNumber(channelTargetMins)} phút</p>
+                                                </div>
+                                            </div>
+                                            <div className="h-1.5 overflow-hidden rounded-full bg-slate-100" aria-label={`Tiến độ phút ${percent}%`}>
+                                                <div className={`h-full rounded-full ${getProgressColor(percent).split(' ')[0]}`} style={{ width: `${Math.min(percent, 100)}%` }} />
+                                            </div>
+                                            <p className="mt-1.5 text-[10px] text-slate-400">Yêu cầu {formatNumber(detail.duration)} phút/bài · {percent}% thời lượng</p>
+                                        </div>
+                                    );
+                                })}
+                                {unmatchedActualCount > 0 && (
+                                    <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5">
+                                        <p className="text-xs font-bold text-amber-800">Ngoài chỉ tiêu: {formatNumber(unmatchedActualCount)} bài · {formatNumber(unmatchedActualMinutes)} phút</p>
+                                        <p className="mt-1 text-[11px] text-amber-700">Đã tính vào tổng phút, chưa ghép được chỉ tiêu phù hợp.</p>
                                     </div>
                                 )}
-                            </div>
-                        </>
-                    )}
-                </div>
-
-                <div className="bg-white rounded-xl md:rounded-2xl p-4 md:p-5 shadow-sm border border-slate-200 shrink-0">
-                    <div className="flex items-center gap-2 font-bold text-slate-800 mb-4 border-b border-slate-100 pb-3">
-                        <Target className="text-blue-500 w-5 h-5" />
-                        <span className="text-sm md:text-base uppercase tracking-wider font-black">Chỉ tiêu chi tiết</span>
+                            </>
+                        )}
                     </div>
+                </section>
 
-                    {isLoading ? <InlineLoading className="py-4" /> : (!activeKpi?.targetDetails || activeKpi.targetDetails.length === 0) ? (
-                        <p className="text-sm text-slate-400 font-medium italic text-center py-4">Chưa có chỉ tiêu chi tiết phân bổ theo kênh.</p>
+                <section className="flex min-h-[300px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm lg:min-h-0">
+                    <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-4 py-3.5">
+                        <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-800"><LayoutList size={17} className="text-emerald-600" /> Sản phẩm đã nộp</h3>
+                        <span className="rounded-md bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-500">{displayLogs.length} báo cáo hợp lệ</span>
+                    </div>
+                    {isLoading ? <InlineLoading className="py-8" /> : displayLogs.length === 0 ? (
+                        <p className="py-12 text-center text-sm text-slate-400">Chưa có sản phẩm hợp lệ.</p>
                     ) : (
-                        <div className="space-y-4">
-                            {activeKpi.targetDetails.map((detail: any, idx: number) => {
-                                const channelTargetMins = (Number(detail.targetCount) || 0) * (Number(detail.duration) || 0);
-                                const actualDetailMinutes = Number(detail.actualMinutes) || 0;
-                                const percent = channelTargetMins > 0 ? Math.round((actualDetailMinutes / channelTargetMins) * 100) : 0;
-                                const jobBadge = getJobCategoryBadge(detail.jobCategory || detail.job);
-                                
-                                return (
-                                    <div key={idx} className={`p-4 rounded-xl border ${detail.isRework ? 'bg-rose-50/40 border-rose-100' : 'bg-slate-50 border-slate-100'}`}>
-                                        
-                                        {/* Row 1: Kênh & Số lượng */}
-                                        <div className="flex justify-between items-center mb-2 gap-2">
-                                            <div className="font-black text-slate-800 text-sm flex items-center gap-1.5 flex-wrap">
-                                                {detail.isRework ? <RefreshCw size={14} className="text-rose-500" /> : <Tv size={14} className="text-slate-400" />}
-                                                <span>{detail.channelName || "Kênh chung"}</span>
-                                                {detail.isRework && <span className="text-[9px] bg-rose-100 text-rose-600 px-1.5 py-0.5 rounded border border-rose-200 uppercase tracking-widest shadow-sm">Sửa lại</span>}
+                        <div className="min-h-0 flex-1 overflow-auto">
+                            <div className="divide-y divide-slate-100 md:hidden">
+                                {displayLogs.map((log: any) => {
+                                    const badge = getReportBadge(log);
+                                    const targetUrl = getLogTaskUrl(log);
+                                    return (
+                                        <div key={log.id} className="space-y-2 px-4 py-3">
+                                            <div className="flex items-start justify-between gap-3">
+                                                <div className="min-w-0 flex-1">
+                                                    {targetUrl ? <a href={targetUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-sm font-bold text-blue-700 hover:underline">{log.task?.title || 'Task không xác định'} <ExternalLink size={12} className="shrink-0" /></a> : <p className="text-sm font-bold text-slate-800">{log.task?.title || 'Task không xác định'}</p>}
+                                                    <p className="mt-1 text-[11px] text-slate-500">{log.task?.channel?.name || 'Chưa gắn kênh'} · {log.task?.duration ? `${formatNumber(log.task.duration)} phút` : '—'}</p>
+                                                </div>
+                                                <span className="shrink-0 text-[10px] text-slate-400">{new Date(log.createdAt).toLocaleDateString('vi-VN')}</span>
                                             </div>
-                                            <span className={`text-xs font-black px-2.5 py-0.5 rounded-md border block w-fit shrink-0 shadow-sm ${detail.isRework ? 'text-rose-700 bg-rose-100 border-rose-200' : 'text-blue-600 bg-blue-50 border-blue-100'}`}>
-                                                {detail.actualCount} / {detail.targetCount}
-                                            </span>
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                <span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${badge.color}`}>{badge.text}</span>
+                                                {log.task?.isRework && <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-600">Sửa lại</span>}
+                                                <span className="ml-auto inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700"><CheckCircle2 size={12} /> Đã nộp</span>
+                                            </div>
                                         </div>
-
-                                        {/* Row 2: Khâu (Job) & Số phút */}
-                                        <div className="flex justify-between items-center mb-2.5 gap-2">
-                                            {detail.jobCategory || detail.job ? (
-                                                <span className={`text-[10px] font-black uppercase tracking-widest px-2 py-0.5 rounded border shadow-sm ${jobBadge.color}`}>
-                                                    {jobBadge.text}
-                                                </span>
-                                            ) : <div/>}
-                                            <p className="text-[11px] font-black text-slate-600 uppercase tracking-wide">
-                                                {actualDetailMinutes} / {channelTargetMins} Phút
-                                            </p>
-                                        </div>
-                                        
-                                        {/* Row 3: Yêu cầu & Thanh tiến độ */}
-                                        <p className={`text-[10px] font-bold mb-2 uppercase tracking-wide flex items-center gap-1 ${detail.isRework ? 'text-rose-500' : 'text-slate-500'}`}>
-                                            <Clock size={12} /> Yêu cầu: {detail.duration} Phút
-                                        </p>
-                                        <div className="w-full bg-slate-200 rounded-full h-1.5 overflow-hidden">
-                                            <div 
-                                                className={`h-full rounded-full transition-all duration-700 ${getProgressColor(percent).split(' ')[0]}`} 
-                                                style={{ width: `${Math.min(percent, 100)}%` }}
-                                            ></div>
-                                        </div>
-                                    </div>
-                                );
-                            })}
-                            {unmatchedActualCount > 0 && (
-                                <div className="p-4 rounded-xl border border-amber-200 bg-amber-50/60">
-                                    <div className="flex justify-between items-center gap-2">
-                                        <span className="text-xs font-black text-amber-800">Sản phẩm ngoài chỉ tiêu chi tiết</span>
-                                        <span className="text-xs font-black text-amber-800">{unmatchedActualCount} bài · {unmatchedActualMinutes} phút</span>
-                                    </div>
-                                    <p className="text-[10px] text-amber-700 mt-1">Đã tính vào tổng phút thực tế nhưng chưa có dòng chỉ tiêu phù hợp.</p>
-                                </div>
-                            )}
-                        </div>
-                    )}
-                </div>
-            </div>
-
-            {/* CỘT PHẢI: LỊCH SỬ CÔNG VIỆC CHỈ HIỆN ĐÃ NỘP */}
-            <div className="w-full lg:w-2/3 flex flex-col gap-4 md:gap-6 flex-1 min-h-0">
-                <div className="bg-white rounded-xl md:rounded-2xl shadow-sm border border-slate-200 overflow-hidden flex flex-col h-full min-h-0">
-                    {isLoading ? <InlineLoading className="h-full" /> : (
-                        <div className="flex flex-col h-full min-h-0 w-full">
-                            
-                            <div className="p-4 md:p-5 border-b border-slate-100 shrink-0 flex items-center justify-between gap-2 bg-white z-10 relative shadow-[0_2px_4px_rgba(0,0,0,0.02)]">
-                                <div className="flex items-center gap-2">
-                                    <LayoutList className="text-emerald-500 w-5 h-5" />
-                                    <h3 className="text-sm md:text-base font-black text-slate-800 uppercase tracking-wider">Sản phẩm thực tế đã nộp</h3>
-                                </div>
-                                <span className="text-[10px] font-bold text-slate-400 italic hidden md:inline-block">Dữ liệu được cập nhật dựa trên Log báo cáo</span>
+                                    );
+                                })}
                             </div>
-
-                            <div className="block md:hidden overflow-y-auto p-3 space-y-3 custom-scrollbar bg-slate-50/30 flex-1 min-h-0">
-                                {displayLogs.length === 0 ? (
-                                    <p className="text-center text-slate-400 py-10 text-sm font-medium">Chưa có công việc hợp lệ.</p>
-                                ) : (
-                                    displayLogs.map((log: any) => {
+                            <table className="hidden w-full min-w-[600px] table-fixed text-left md:table">
+                                <thead className="sticky top-0 z-10 bg-slate-50 text-[11px] font-bold text-slate-500">
+                                    <tr><th className="w-[42%] px-4 py-3">SẢN PHẨM</th><th className="w-[22%] px-3 py-3">KÊNH</th><th className="w-[13%] px-3 py-3 text-right">PHÚT</th><th className="w-[15%] px-3 py-3">NGÀY NỘP</th><th className="w-[8%] px-3 py-3 text-center">✓</th></tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100">
+                                    {displayLogs.map((log: any) => {
                                         const badge = getReportBadge(log);
                                         const targetUrl = getLogTaskUrl(log);
                                         return (
-                                        <div key={log.id} className="p-3.5 border border-slate-200 rounded-xl bg-white shadow-sm flex flex-col gap-2.5 relative overflow-hidden">
-                                            <div className="absolute left-0 top-0 bottom-0 w-1 bg-green-500"></div>
-                                            
-                                            <div className="flex justify-between items-start pl-2">
-                                                <span className={`text-[9px] font-black uppercase tracking-widest px-2 py-0.5 rounded border ${badge.color}`}>{badge.text}</span>
-                                                <span className="text-[10px] font-bold text-slate-400">{new Date(log.createdAt).toLocaleDateString('vi-VN')}</span>
-                                            </div>
-                                            
-                                            <div className="pl-2">
-                                                {targetUrl ? (
-                                                    <a href={targetUrl} target="_blank" rel="noopener noreferrer" className="font-bold text-sm leading-snug text-blue-600 hover:text-blue-800 hover:underline inline-flex items-center gap-1">
-                                                        {log.task?.title || "Task không xác định"} <ExternalLink size={12} />
-                                                    </a>
-                                                ) : (
-                                                    <p className="font-bold text-sm leading-snug text-slate-800">{log.task?.title || "Task không xác định"}</p>
-                                                )}
-                                            </div>
-                                            
-                                            <div className="flex flex-wrap gap-2 pl-2 opacity-80">
-                                                <span className="text-[10px] font-bold text-slate-600 bg-slate-50 border border-slate-200 px-2 py-1 rounded flex items-center gap-1">
-                                                    <Tv size={10} /> {log.task?.channel?.name || "Chưa gắn kênh"}
-                                                </span>
-                                                {log.task?.isRework && (
-                                                    <span className="text-[10px] font-bold text-rose-600 bg-rose-50 border border-rose-200 px-2 py-1 rounded flex items-center gap-1">
-                                                        <RefreshCw size={10} /> Sửa lại
-                                                    </span>
-                                                )}
-                                                {log.task?.duration && (
-                                                    <span className="text-[10px] font-bold text-slate-600 bg-slate-50 border border-slate-200 px-2 py-1 rounded flex items-center gap-1">
-                                                        <Clock size={10} /> {log.task.duration} Phút
-                                                    </span>
-                                                )}
-                                            </div>
-
-                                            <div className="flex justify-between items-center border-t border-slate-50 pt-2.5 mt-1 pl-2">
-                                                <div className="flex items-center gap-2">
-                                                    <span className="text-[10px] font-black text-green-700 bg-green-100 border border-green-200 px-2 py-1 rounded flex items-center gap-1"><CheckCircle size={10} /> Đã nộp</span>
-                                                </div>
-                                                <span className="text-[10px] font-black text-blue-600 bg-blue-50 px-2 py-1 rounded-md border border-blue-100">
-                                                    {new Date(log.createdAt).toLocaleTimeString('vi-VN', {hour:'2-digit', minute:'2-digit'})}
-                                                </span>
-                                            </div>
-                                        </div>
-                                    )})
-                                )}
-                            </div>
-
-                            <div className="hidden md:block flex-1 min-h-0 overflow-auto custom-scrollbar bg-white">
-                                <table className="w-full text-left text-sm text-slate-600 min-w-[750px] relative">
-                                    <thead className="bg-slate-50 text-slate-500 font-bold uppercase text-[11px] sticky top-0 z-10 shadow-[0_1px_2px_rgba(0,0,0,0.02)] border-b border-slate-200">
-                                        <tr>
-                                            <th className="px-5 py-4 w-28 text-center bg-slate-50">Cột mốc</th>
-                                            <th className="px-5 py-4 bg-slate-50">Sản phẩm / Video</th>
-                                            <th className="px-5 py-4 w-40 bg-slate-50">Kênh đăng</th>
-                                            <th className="px-5 py-4 w-28 text-center bg-slate-50">Thời lượng</th>
-                                            <th className="px-5 py-4 w-32 text-center bg-slate-50">Trạng thái</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody className="divide-y divide-slate-100">
-                                        {displayLogs.length === 0 ? (
-                                            <tr><td colSpan={5} className="text-center py-12 text-slate-400 font-medium">Chưa có dữ liệu công việc hợp lệ.</td></tr>
-                                        ) : (
-                                            displayLogs.map((log: any) => {
-                                                const badge = getReportBadge(log);
-                                                const targetUrl = getLogTaskUrl(log);
-                                                return (
-                                                <tr key={log.id} className="hover:bg-slate-50 transition-colors">
-                                                    <td className="px-5 py-4 text-center">
-                                                        <div className="flex flex-col items-center justify-center">
-                                                            <span className="text-xs font-black text-slate-700">{new Date(log.createdAt).toLocaleDateString('vi-VN', {day:'2-digit', month:'2-digit'})}</span>
-                                                            <span className="text-[10px] font-bold text-slate-400">{new Date(log.createdAt).toLocaleTimeString('vi-VN', {hour:'2-digit', minute:'2-digit'})}</span>
-                                                        </div>
-                                                    </td>
-                                                    
-                                                    <td className="px-5 py-4">
-                                                        {targetUrl ? (
-                                                            <a href={targetUrl} target="_blank" rel="noopener noreferrer" className="font-bold text-sm truncate max-w-[220px] text-blue-600 hover:text-blue-800 hover:underline inline-flex items-center gap-1.5" title={log.task?.title}>
-                                                                {log.task?.title} <ExternalLink size={13} className="shrink-0" />
-                                                            </a>
-                                                        ) : (
-                                                            <p className="font-bold text-sm truncate max-w-[220px] text-slate-800" title={log.task?.title}>{log.task?.title}</p>
-                                                        )}
-                                                        <p className={`text-[9px] font-black uppercase tracking-widest mt-1.5 px-2.5 py-0.5 rounded border w-fit shadow-sm ${badge.color}`}>{badge.text}</p>
-                                                    </td>
-
-                                                    <td className="px-5 py-4 font-bold text-slate-600 text-xs truncate max-w-[150px] opacity-80">
-                                                        <div className="flex flex-col gap-1.5 items-start">
-                                                            {log.task?.channel?.name ? (
-                                                                <span className="flex items-center gap-1.5 bg-slate-100 px-2 py-1 rounded w-fit border border-slate-200">
-                                                                    <Tv size={12} className="text-slate-400" /> {log.task.channel.name}
-                                                                </span>
-                                                            ) : <span className="text-slate-300 italic">---</span>}
-                                                            
-                                                            {log.task?.isRework && (
-                                                                <span className="flex items-center gap-1 bg-rose-50 text-rose-600 px-2 py-0.5 rounded w-fit border border-rose-200 text-[9px] uppercase tracking-widest">
-                                                                    <RefreshCw size={10} /> Sửa lại
-                                                                </span>
-                                                            )}
-                                                        </div>
-                                                    </td>
-                                                    
-                                                    <td className="px-5 py-4 text-center opacity-80">
-                                                        {log.task?.duration ? (
-                                                            <span className="text-[11px] font-bold text-slate-700 flex items-center justify-center gap-1">
-                                                                <Clock size={12} className="text-amber-500" /> {log.task.duration} Phút
-                                                            </span>
-                                                        ) : <span className="text-slate-300 italic text-[11px]">---</span>}
-                                                    </td>
-
-                                                    <td className="px-5 py-4 text-center">
-                                                        <span className="text-[10px] font-black text-green-700 bg-green-100 px-2 py-1 rounded border border-green-200 inline-flex items-center justify-center gap-1 w-fit whitespace-nowrap">
-                                                            <CheckCircle size={12} /> Đã nộp
-                                                        </span>
-                                                    </td>
-                                                </tr>
-                                            )})
-                                        )}
-                                    </tbody>
-                                </table>
-                            </div>
+                                            <tr key={log.id} className="hover:bg-slate-50/80">
+                                                <td className="px-4 py-3 align-top">
+                                                    {targetUrl ? <a href={targetUrl} target="_blank" rel="noopener noreferrer" className="flex items-start gap-1 font-semibold text-blue-700 hover:underline"><span className="truncate" title={log.task?.title}>{log.task?.title || 'Task không xác định'}</span><ExternalLink size={12} className="mt-0.5 shrink-0" /></a> : <p className="truncate font-semibold text-slate-800" title={log.task?.title}>{log.task?.title || 'Task không xác định'}</p>}
+                                                    <div className="mt-1 flex flex-wrap gap-1"><span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${badge.color}`}>{badge.text}</span>{log.task?.isRework && <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-600">Sửa lại</span>}</div>
+                                                </td>
+                                                <td className="truncate px-3 py-3 align-top text-xs text-slate-600" title={log.task?.channel?.name}>{log.task?.channel?.name || '—'}</td>
+                                                <td className="px-3 py-3 text-right align-top text-xs font-semibold text-slate-700">{log.task?.duration ? formatNumber(log.task.duration) : '—'}</td>
+                                                <td className="px-3 py-3 align-top text-xs text-slate-500"><span className="block">{new Date(log.createdAt).toLocaleDateString('vi-VN')}</span><span className="text-[10px]">{new Date(log.createdAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}</span></td>
+                                                <td className="px-3 py-3 text-center align-top"><CheckCircle2 size={16} className="mx-auto text-emerald-600" aria-label="Đã nộp" /></td>
+                                            </tr>
+                                        );
+                                    })}
+                                </tbody>
+                            </table>
                         </div>
                     )}
-                </div>
+                </section>
             </div>
         </div>
     );

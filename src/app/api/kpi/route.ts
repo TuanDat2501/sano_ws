@@ -80,7 +80,8 @@ export async function GET(req: Request) {
 
             const [allKpis, allLogs] = await Promise.all([
                 prisma.weeklyKPI.findMany({
-                    where: { userId: { in: userIds }, year, month, weekNumber: targetWeek }
+                    where: { userId: { in: userIds }, year, month, weekNumber: targetWeek },
+                    include: { histories: { orderBy: { createdAt: "desc" }, select: { id: true, action: true, editorName: true, changes: true, createdAt: true } } }
                 }),
                 prisma.taskLog.findMany({
                     where: {
@@ -249,6 +250,8 @@ export async function GET(req: Request) {
                     targetValue, actualValue: actualCount, percent, logs: allUserLogs,
                     targetDetails, totalTargetMinutes, totalActualMinutes,
                     note: kpiRecord?.note || "", isLocked: kpiRecord?.isLocked || false,
+                    hasBeenLocked: kpiRecord?.hasBeenLocked || kpiRecord?.isLocked || false,
+                    kpiHistory: kpiRecord?.histories || [],
                     oldTargetValue: kpiRecord?.oldTargetValue || null, avatarUrl: user.avatarUrl || null,
                     cappedActualMinutesForPercent: totalActualMinutes
                 };
@@ -333,122 +336,172 @@ export async function GET(req: Request) {
     }
 }
 
+// Lịch sử cũ trước migration vẫn giữ nguyên trong DB.note để Drawer hiển thị.
+// API nhận ghi chú thủ công; không nhận log giả mạo từ frontend.
+function extractManualNote(raw: unknown): string {
+    const text = typeof raw === "string" ? raw.trim() : "";
+    const match = /\[\d{2}:\d{2}\s+\d{2}[-/]\d{2}(?:[-/]\d{4})?\s*-\s*[^\]\r\n]+\]:?/.exec(text);
+    return match ? text.slice(0, match.index).trim() : text;
+}
+
+type TargetLine = {
+    channelId?: string; channelName?: string; jobCategory?: string; job?: string;
+    isRework?: boolean; duration?: number; targetCount?: number;
+};
+
+function summarizeTargetChanges(oldTarget: number, oldDetails: TargetLine[], newTarget: number, newDetails: TargetLine[]) {
+    type Group = { label: string; count: number; minutes: number; durations: Map<number, number> };
+    const group = (rows: TargetLine[]) => {
+        const result = new Map<string, Group>();
+        for (const row of rows) {
+            const channelName = String(row.channelName || "Kênh chung");
+            const channelKey = String(row.channelId || channelName);
+            const job = String(row.jobCategory || row.job || "GENERAL");
+            const isRework = Boolean(row.isRework);
+            const key = JSON.stringify([channelKey, job, isRework]);
+            const item = result.get(key) || {
+                label: `${channelName} (${job}, ${isRework ? "Sửa" : "Mới"})`,
+                count: 0, minutes: 0, durations: new Map<number, number>(),
+            };
+            const count = Number(row.targetCount) || 0;
+            const duration = Number(row.duration) || 0;
+            item.count += count;
+            item.minutes += count * duration;
+            item.durations.set(duration, (item.durations.get(duration) || 0) + count);
+            result.set(key, item);
+        }
+        return result;
+    };
+    const oldMap = group(oldDetails);
+    const newMap = group(newDetails);
+    const changes: string[] = [];
+    const format = (m: Map<number, number>) => [...m.entries()]
+        .filter(([, n]) => n > 0).sort(([a], [b]) => a - b)
+        .map(([minutes, count]) => `${count} bài × ${minutes} phút`).join(" + ") || "Không có";
+    for (const key of new Set([...oldMap.keys(), ...newMap.keys()])) {
+        const a = oldMap.get(key);
+        const b = newMap.get(key);
+        const label = b?.label || a?.label || "Chỉ tiêu";
+        if ((a?.count || 0) !== (b?.count || 0)) {
+            changes.push(`${label}: Số bài ${a?.count || 0} → ${b?.count || 0}`);
+        }
+        const aDur = a?.durations || new Map<number, number>();
+        const bDur = b?.durations || new Map<number, number>();
+        if ([...new Set([...aDur.keys(), ...bDur.keys()])]
+            .some(d => (aDur.get(d) || 0) !== (bDur.get(d) || 0))) {
+            changes.push(`${label}: Thời lượng ${format(aDur)} → ${format(bDur)}`);
+        }
+        if ((a?.minutes || 0) !== (b?.minutes || 0)) {
+            changes.push(`${label}: Tổng phút giao ${a?.minutes || 0} → ${b?.minutes || 0} phút`);
+        }
+    }
+    if (oldTarget !== newTarget && !changes.some(c => c.includes("Số bài"))) {
+        changes.push(`Tổng chỉ tiêu: ${oldTarget} → ${newTarget} bài`);
+    }
+    return changes;
+}
+
 export async function POST(req: Request) {
     try {
         const session = await getServerSession(authOptions);
-        const currentUser = session?.user as any;
-
-        const hasPermission = currentUser?.permissions?.includes("MENU_KPI") || currentUser?.role === "ADMIN" || currentUser?.role === "LEADER";
-
-        if (!hasPermission) {
-            return NextResponse.json({ error: "Chỉ Quản lý mới được giao KPI" }, { status: 403 });
-        }
+        if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+        const currentUser = session.user as any;
+        const hasPermission = currentUser?.permissions?.includes("MENU_KPI") || ["ADMIN", "LEADER"].includes(currentUser?.role);
+        if (!hasPermission) return NextResponse.json({ error: "Không có quyền giao KPI" }, { status: 403 });
 
         const body = await req.json();
         const { userId, year, month, weekNumber, targetValue, targetDetails, note } = body;
-
-        const pYear = parseInt(year);
-        const pMonth = parseInt(month);
-        const pWeek = parseInt(weekNumber);
-        const pTarget = parseInt(targetValue);
-
-        if (!userId || !pYear || !pMonth || !pWeek || isNaN(pTarget)) {
-            return NextResponse.json({ error: "Thiếu dữ liệu" }, { status: 400 });
+        const pYear = Number(year);
+        const pMonth = Number(month);
+        const pWeek = Number(weekNumber);
+        const pTarget = Number(targetValue);
+        if (typeof userId !== "string" || !userId ||
+            !Number.isInteger(pYear) || pYear < 2000 || pYear > 2100 ||
+            !Number.isInteger(pMonth) || pMonth < 1 || pMonth > 12 ||
+            !Number.isInteger(pWeek) || pWeek < 1 || pWeek > 5 ||
+            !Number.isInteger(pTarget) || pTarget < 0 ||
+            !Array.isArray(targetDetails ?? [])) {
+            return NextResponse.json({ error: "Dữ liệu KPI không hợp lệ" }, { status: 400 });
         }
 
-        if (pWeek === 0) {
-            return NextResponse.json({ error: "Không thể gán chỉ tiêu cho chế độ xem Cả tháng. Vui lòng chọn từng tuần cụ thể." }, { status: 400 });
+        const cleanedDetails: TargetLine[] = (targetDetails || []).map((row: TargetLine) => ({
+            channelId: row.channelId || "",
+            channelName: row.channelName || "",
+            jobCategory: row.jobCategory || row.job || "CONTENT",
+            isRework: Boolean(row.isRework),
+            duration: Number(row.duration) || 0,
+            targetCount: Number(row.targetCount) || 0,
+        }));
+        if (cleanedDetails.some(d => !Number.isInteger(d.targetCount) || d.targetCount! < 0 ||
+            !Number.isFinite(d.duration) || d.duration! < 0)) {
+            return NextResponse.json({ error: "Số lượng hoặc thời lượng không hợp lệ" }, { status: 400 });
         }
-
-        const existingKPI = await prisma.weeklyKPI.findFirst({
-            where: {
-                userId: userId,
-                year: pYear,
-                month: pMonth,
-                weekNumber: pWeek
-            }
-        });
 
         const isAdminOrHR = ["ADMIN", "BAN_GIAM_DOC", "HR"].includes(currentUser?.role);
-        if (existingKPI?.isLocked && !isAdminOrHR) {
+        const editorId = String(currentUser.id || "");
+        const editorName = String(currentUser.fullName || "Hệ thống");
+
+        // Transaction giúp ghi KPI và lịch sử cùng thành công hoặc cùng rollback.
+        // Nếu có nhiều request ghi đồng thời cho cùng KPI, nên dùng isolation Serializable/optimistic version.
+        const saved = await prisma.$transaction(async (tx) => {
+            const existing = await tx.weeklyKPI.findUnique({
+                where: { user_time_unique: { userId, year: pYear, month: pMonth, weekNumber: pWeek } },
+            });
+            if (existing?.isLocked && !isAdminOrHR) {
+                throw new Error("KPI_LOCKED");
+            }
+
+            // Không ghi đè/xóa log cũ từng được nối vào note.
+            const existingNote = String(existing?.note || "");
+            const legacyHistoryStart = existingNote.search(/\[\d{2}:\d{2}\s+\d{2}[-/]\d{2}(?:[-/]\d{4})?\s*-\s*[^\]\r\n]+\]:?/);
+            const legacyHistory = legacyHistoryStart >= 0 ? existingNote.slice(legacyHistoryStart).trim() : "";
+            const manualNote = note === undefined ? extractManualNote(existingNote) : extractManualNote(note);
+            const finalNote = [manualNote, legacyHistory].filter(Boolean).join("\n\n") || null;
+
+            const beforeDetails = Array.isArray(existing?.targetDetails) ? existing.targetDetails as unknown as TargetLine[] : [];
+            const beforeState = existing ? { targetValue: existing.targetValue, targetDetails: beforeDetails } : null;
+            const afterState = { targetValue: pTarget, targetDetails: cleanedDetails };
+            const changes = existing
+                ? summarizeTargetChanges(existing.targetValue, beforeDetails, pTarget, cleanedDetails)
+                : summarizeTargetChanges(0, [], pTarget, cleanedDetails);
+            const priorLocked = Boolean(existing?.hasBeenLocked || existing?.isLocked);
+
+            const record = existing
+                ? await tx.weeklyKPI.update({
+                    where: { id: existing.id },
+                    data: {
+                        targetValue: pTarget,
+                        oldTargetValue: existing.targetValue !== pTarget ? existing.targetValue : existing.oldTargetValue,
+                        targetDetails: cleanedDetails,
+                        note: finalNote,
+                        // Không reset hasBeenLocked khi mở khóa.
+                    },
+                })
+                : await tx.weeklyKPI.create({
+                    data: { userId, year: pYear, month: pMonth, weekNumber: pWeek,
+                        targetValue: pTarget, targetDetails: cleanedDetails, note: finalNote },
+                });
+
+            // Luôn ghi lần giao đầu và các thay đổi thật sự, kể cả trước chốt.
+            // Mọi lần sửa sau khi đã từng chốt được gắn POSTLOCK_EDIT, dù đang mở khóa.
+            if (!existing || changes.length > 0) {
+                await tx.kpiChangeHistory.create({ data: {
+                    weeklyKpiId: record.id,
+                    editorId: editorId || null,
+                    editorName,
+                    action: !existing ? "CREATED" : priorLocked ? "POSTLOCK_EDIT" : "PRELOCK_EDIT",
+                    beforeState: beforeState as any,
+                    afterState: afterState as any,
+                    changes,
+                }});
+            }
+            return record;
+        });
+        return NextResponse.json({ message: "Giao KPI thành công", data: saved }, { status: 200 });
+    } catch (error) {
+        if (error instanceof Error && error.message === "KPI_LOCKED") {
             return NextResponse.json({ error: "Tuần này đã bị chốt KPI, không thể chỉnh sửa!" }, { status: 403 });
         }
-
-        const targetDetailsJson = targetDetails ? targetDetails : [];
-        let kpiRecord;
-        let finalNote = note || "";
-
-        if (existingKPI) {
-            let oldTargetToSave = existingKPI.oldTargetValue;
-            if (existingKPI.targetValue !== pTarget) {
-                oldTargetToSave = existingKPI.targetValue;
-            }
-
-            try {
-                const oldDetails = (typeof existingKPI.targetDetails === 'string')
-                    ? JSON.parse(existingKPI.targetDetails)
-                    : (existingKPI.targetDetails || []);
-
-                const newDetails = targetDetailsJson;
-
-                const oldMap = new Map();
-                oldDetails.forEach((d: any) => {
-                    const key = `${d.channelName || "Kênh chung"} (${d.jobCategory || "GENERAL"})`;
-                    oldMap.set(key, (oldMap.get(key) || 0) + Number(d.targetCount));
-                });
-
-                const newMap = new Map();
-                newDetails.forEach((d: any) => {
-                    const key = `${d.channelName || "Kênh chung"} (${d.jobCategory || "GENERAL"})`;
-                    newMap.set(key, (newMap.get(key) || 0) + Number(d.targetCount));
-                });
-
-                let changes: string[] = [];
-                newMap.forEach((newCount, key) => {
-                    const oldCount = oldMap.get(key) || 0;
-                    if (newCount !== oldCount) {
-                        changes.push(`• ${key}: ${oldCount} ➔ ${newCount} bài`);
-                    }
-                });
-                oldMap.forEach((oldCount, key) => {
-                    if (!newMap.has(key)) {
-                        changes.push(`• ${key}: ${oldCount} ➔ 0 bài`);
-                    }
-                });
-
-                if (changes.length > 0) {
-                    const timeStr = new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' });
-                    const editorName = currentUser?.fullName || "Hệ thống";
-                    const autoLog = `[${timeStr} - ${editorName} sửa]:\n${changes.join('\n')}`;
-
-                    finalNote = finalNote ? `${finalNote.trim()}\n\n${autoLog}` : autoLog;
-                }
-            } catch (e) {
-                console.error("Lỗi track thay đổi KPI", e);
-            }
-
-            kpiRecord = await prisma.weeklyKPI.update({
-                where: { id: existingKPI.id },
-                data: {
-                    targetValue: pTarget,
-                    oldTargetValue: oldTargetToSave,
-                    targetDetails: targetDetailsJson,
-                    note: finalNote
-                }
-            });
-        } else {
-            kpiRecord = await prisma.weeklyKPI.create({
-                data: {
-                    userId, year: pYear, month: pMonth, weekNumber: pWeek,
-                    targetValue: pTarget,
-                    targetDetails: targetDetailsJson,
-                    note: note || null
-                }
-            });
-        }
-
-        return NextResponse.json({ message: "Giao KPI thành công", data: kpiRecord }, { status: 200 });
-    } catch (error) {
         console.error("LỖI GÁN KPI:", error);
         return NextResponse.json({ error: "Lỗi hệ thống" }, { status: 500 });
     }

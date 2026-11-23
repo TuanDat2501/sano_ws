@@ -6,25 +6,27 @@ import { createPortal } from "react-dom";
 import { useToast } from "@/app/component/ToastProvider";
 import { useSession } from "next-auth/react"; 
 
-// 🚀 HÀM TÁCH VÀ LỌC DỮ LIỆU: Bóc tách Ghi chú thủ công và Lịch sử hệ thống
+// Tách ghi chú thủ công và từng bản ghi lịch sử hệ thống.
+// Mỗi lịch sử bắt đầu bằng dấu thời gian: [HH:mm DD-MM - Người sửa]:
 const processLogs = (note: string) => {
-    let manualNote = (note || "").trim();
-    let historyStr = "";
-    const logRegex = /\[\d{2}:\d{2}\s\d{2}-\d{2}/;
-    
-    if (logRegex.test(manualNote)) {
-        const firstIndex = manualNote.search(logRegex);
-        historyStr = manualNote.substring(firstIndex).trim();
-        manualNote = manualNote.substring(0, firstIndex).trim();
+    const fullText = String(note || "").trim();
+    const logRegex = /\[\d{2}:\d{2}\s+\d{2}[-/]\d{2}(?:[-/]\d{4})?\s*-\s*[^\]\r\n]+\]:?/g;
+    const matches = [...fullText.matchAll(logRegex)];
+
+    if (matches.length === 0) {
+        return { manualNote: fullText, historyStr: "", latestLog: "", historyLogs: [] as string[] };
     }
 
-    let latestLog = "";
-    if (historyStr) {
-        const blocks = historyStr.split(/(?=\[\d{2}:\d{2}\s\d{2}-\d{2})/);
-        latestLog = blocks.pop()?.trim() || "";
-    }
+    const firstIndex = matches[0].index ?? 0;
+    const manualNote = fullText.slice(0, firstIndex).trim();
+    const historyStr = fullText.slice(firstIndex).trim();
+    const historyLogs = matches.map((match, index) => {
+        const start = match.index ?? 0;
+        const end = index + 1 < matches.length ? (matches[index + 1].index ?? fullText.length) : fullText.length;
+        return fullText.slice(start, end).trim();
+    }).filter(Boolean);
 
-    return { manualNote, historyStr, latestLog };
+    return { manualNote, historyStr, latestLog: historyLogs.at(-1) || "", historyLogs };
 };
 
 // ========================================================
@@ -183,11 +185,8 @@ const TargetSettingModal = ({ isOpen, onClose, user, onSave }: any) => {
         const cleanDetails = details.filter(d => Number(d.targetCount) > 0);
         const total = cleanDetails.reduce((sum, d) => sum + Number(d.targetCount), 0);
         
-        // 🚀 BẢO LƯU LỊCH SỬ KHI LƯU TỪ MODAL
-        const { historyStr } = processLogs(user.note);
-        const fullNoteToSave = note ? `${note.trim()}\n\n${historyStr}`.trim() : historyStr;
-        
-        onSave(user.userId, total, cleanDetails, fullNoteToSave); 
+        // Chỉ gửi ghi chú thủ công; lịch sử thuộc quyền quản lý của API.
+        onSave(user.userId, total, cleanDetails, note.trim()); 
         onClose();
     };
 
@@ -518,7 +517,7 @@ export default function KpiTeamTable({
                                 const isCellBlocked = isLockedStatus && !isAdminOrHR;
                                 
                                 // 🚀 ÁP DỤNG BỘ LỌC ĐỂ BÓC TÁCH RIÊNG PHẦN GHI CHÚ NHẬP TAY RA KHỎI SYSTEM LOG
-                                const { manualNote, historyStr, latestLog } = processLogs(user.note);
+                                const { manualNote, historyStr, historyLogs } = processLogs(user.note);
 
                                 return (
                                     <tr key={user.userId} className="transition-colors group odd:bg-white even:bg-slate-50/80 hover:bg-blue-50/40 cursor-pointer" onClick={() => onRowClick(user.userId)}>
@@ -610,26 +609,28 @@ export default function KpiTeamTable({
                                                     />
                                                 </td>
 
-                                                {/* 🚀 CỘT LỊCH SỬ CHỈ HIỂN THỊ DỮ LIỆU ĐỌC */}
-                                                <td className="border border-slate-200 p-3 text-[11px] md:text-xs font-medium text-slate-500 align-middle bg-inherit">
-                                                    <div className="flex flex-col gap-1.5 text-center md:text-left items-center md:items-start w-full">
-                                                        {user.oldTargetValue !== null && user.oldTargetValue !== user.targetValue && (
-                                                            <span className="text-[10px] font-bold text-rose-600 bg-rose-50 px-2 py-0.5 rounded border border-rose-200 w-fit inline-flex items-center gap-1 shadow-sm">
+                                                {/* Chỉ hiển thị tóm tắt; toàn bộ lịch sử nằm trong KpiDrawer. */}
+                                                <td className="border border-slate-200 p-2 align-middle bg-inherit" onClick={e => e.stopPropagation()}>
+                                                    <div className="flex flex-col items-start gap-1.5">
+                                                        {user.oldTargetValue != null && user.oldTargetValue !== user.targetValue && (
+                                                            <span className="inline-flex w-fit items-center gap-1 rounded border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-600">
                                                                 Target Cũ: <span className="line-through opacity-70">{user.oldTargetValue}</span>
                                                             </span>
                                                         )}
-                                                        <div className="w-full max-h-[80px] overflow-y-auto custom-scrollbar pr-2 whitespace-pre-wrap leading-snug text-left text-[11px]">
-                                                            {latestLog ? (
-                                                                <div className="text-slate-500">
-                                                                    <span className="italic text-[10px] font-bold">Mới nhất:</span>
-                                                                    <div className="mt-1 opacity-90 font-medium text-blue-700/80 bg-blue-50/50 p-1.5 rounded border border-blue-100/50">
-                                                                        {latestLog}
-                                                                    </div>
-                                                                </div>
-                                                            ) : (
-                                                                <span className="italic text-slate-300 block">Chưa có lịch sử.</span>
-                                                            )}
-                                                        </div>
+                                                        {(Number(user.kpiHistory?.filter((h: any) => h.action === "POSTLOCK_EDIT").length || 0) + historyLogs.length) > 0 ? (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => onRowClick(user.userId)}
+                                                            title="Mở chi tiết KPI để xem toàn bộ lịch sử sửa đổi"
+                                                            className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+                                                        >
+                                                            <FileText size={13} className="shrink-0 text-slate-400" />
+                                                            <span>{(user.kpiHistory?.filter((h: any) => h.action === "POSTLOCK_EDIT").length || 0) + historyLogs.length} lần sửa</span>
+                                                            <Eye size={12} className="shrink-0 text-blue-500" />
+                                                        </button>
+                                                    ) : (
+                                                        <span className="text-[11px] text-slate-400">Chưa có sửa đổi</span>
+                                                        )}
                                                     </div>
                                                 </td>
                                             </>
