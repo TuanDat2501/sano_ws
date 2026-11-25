@@ -11,6 +11,7 @@ const ROLES = [
     { id: "BAN_GIAM_DOC", name: "Giám Đốc", color: "bg-purple-100 text-purple-700" },
     { id: "HR", name: "Hành Chính", color: "bg-pink-100 text-pink-700" },
     { id: "KE_TOAN", name: "Kế Toán", color: "bg-blue-100 text-blue-700" },
+    { id: "IT", name: "IT", color: "bg-indigo-100 text-indigo-700" },
     { id: "LEADER", name: "Leader", color: "bg-blue-100 text-blue-700" },
     { id: "DEPARTMENT_LEADER", name: "Trưởng Phòng", color: "bg-teal-100 text-teal-700" },
     { id: "CONTENT", name: "Content", color: "bg-orange-100 text-orange-700" },
@@ -152,7 +153,7 @@ export default function PermissionsPage() {
                     className="w-full md:w-auto bg-red-600 hover:bg-red-700 text-white px-6 py-3 rounded-xl font-bold flex items-center justify-center gap-2 transition-all shadow-md active:scale-95 disabled:opacity-70 text-sm md:text-base"
                 >
                     {isSaving ? <Loader2 size={18} className="animate-spin" /> : <Save size={18} />} 
-                    {isSubmitting ? "Đang lưu..." : "Lưu Cấu Hình"}
+                    {isSaving ? "Đang lưu..." : "Lưu Cấu Hình"}
                 </button>
             </div>
 
