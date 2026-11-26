@@ -3,8 +3,8 @@ import { getServerSession } from "next-auth";
 import { prisma } from "@/lib/prisma";
 import { authOptions } from "@/lib/auth";
 
-// app/api/kpi/lock/route.ts
-// Giữ đúng phạm vi nhân sự của API cũ, bổ sung lịch sử và hasBeenLocked.
+export const dynamic = "force-dynamic";
+
 export async function POST(req: Request) {
     try {
         const session = await getServerSession(authOptions);
@@ -49,45 +49,48 @@ export async function POST(req: Request) {
             return NextResponse.json({ success: true, updated: 0, created: 0 });
         }
 
-        // Toàn bộ thay đổi trạng thái và lịch sử trong một transaction.
         const result = await prisma.$transaction(async tx => {
             const existingKpis = await tx.weeklyKPI.findMany({
                 where: { userId: { in: userIds }, year, month, weekNumber },
                 select: { id: true, userId: true, isLocked: true, hasBeenLocked: true },
             });
+
             const existingUserIds = new Set(existingKpis.map(row => row.userId));
             const missingUserIds = userIds.filter(id => !existingUserIds.has(id));
             const editorId = currentUser.id ? String(currentUser.id) : null;
-            const editorName = String(currentUser.fullName || "Hệ thống");
-            let updated = 0;
+            const editorName = String(currentUser.name || currentUser.fullName || "Hệ thống");
 
-            for (const row of existingKpis) {
-                const nextHasBeenLocked = row.hasBeenLocked || isLocked;
-                if (row.isLocked === isLocked && row.hasBeenLocked === nextHasBeenLocked) continue;
+            const rowsToUpdate = existingKpis.filter(
+                row => row.isLocked !== isLocked || (!row.hasBeenLocked && isLocked)
+            );
+            const rowsChangedLock = existingKpis.filter(row => row.isLocked !== isLocked);
 
-                await tx.weeklyKPI.update({
-                    where: { id: row.id },
-                    data: { isLocked, hasBeenLocked: nextHasBeenLocked },
+            // 1. Update hàng loạt thay vì chạy vòng lặp for
+            if (rowsToUpdate.length > 0) {
+                await tx.weeklyKPI.updateMany({
+                    where: { id: { in: rowsToUpdate.map(r => r.id) } },
+                    data: isLocked
+                        ? { isLocked: true, hasBeenLocked: true }
+                        : { isLocked: false },
                 });
-                updated++;
-
-                if (row.isLocked !== isLocked) {
-                    await tx.kpiChangeHistory.create({
-                        data: {
-                            weeklyKpiId: row.id,
-                            editorId,
-                            editorName,
-                            action: isLocked ? "LOCKED" : "UNLOCKED",
-                            beforeState: { isLocked: row.isLocked, hasBeenLocked: row.hasBeenLocked },
-                            afterState: { isLocked, hasBeenLocked: nextHasBeenLocked },
-                            changes: [isLocked ? "Chốt KPI tuần" : "Mở khóa KPI tuần"],
-                        },
-                    });
-                }
             }
 
-            // Bảo toàn chức năng của API cũ: khóa cả nhân sự chưa được giao KPI.
-            // Dùng createMany + skipDuplicates để tránh trùng unique user_time_unique.
+            // 2. Ghi lịch sử hàng loạt
+            if (rowsChangedLock.length > 0) {
+                await tx.kpiChangeHistory.createMany({
+                    data: rowsChangedLock.map(row => ({
+                        weeklyKpiId: row.id,
+                        editorId,
+                        editorName,
+                        action: isLocked ? "LOCKED" : "UNLOCKED",
+                        beforeState: { isLocked: row.isLocked, hasBeenLocked: row.hasBeenLocked },
+                        afterState: { isLocked, hasBeenLocked: row.hasBeenLocked || isLocked },
+                        changes: [isLocked ? "Chốt KPI tuần" : "Mở khóa KPI tuần"],
+                    })),
+                });
+            }
+
+            // 3. Tạo mới cho nhân sự chưa có bản ghi WeeklyKPI
             if (missingUserIds.length > 0) {
                 await tx.weeklyKPI.createMany({
                     data: missingUserIds.map(userId => ({
@@ -101,32 +104,30 @@ export async function POST(req: Request) {
                     })),
                     skipDuplicates: true,
                 });
-            }
 
-            // Khi tạo mới ở trạng thái khóa, cũng ghi một sự kiện chốt tuần.
-            // Không tạo lịch sử UNLOCKED cho bản ghi mới vốn chưa từng được khóa.
-            if (isLocked && missingUserIds.length > 0) {
-                const newRows = await tx.weeklyKPI.findMany({
-                    where: { userId: { in: missingUserIds }, year, month, weekNumber },
-                    select: { id: true },
-                });
-                if (newRows.length > 0) {
-                    await tx.kpiChangeHistory.createMany({
-                        data: newRows.map(row => ({
-                            weeklyKpiId: row.id,
-                            editorId,
-                            editorName,
-                            action: "LOCKED",
-                            beforeState: { isLocked: false, hasBeenLocked: false },
-                            afterState: { isLocked: true, hasBeenLocked: true },
-                            changes: ["Chốt KPI tuần"],
-                        })),
+                if (isLocked) {
+                    const newRows = await tx.weeklyKPI.findMany({
+                        where: { userId: { in: missingUserIds }, year, month, weekNumber },
+                        select: { id: true },
                     });
+                    if (newRows.length > 0) {
+                        await tx.kpiChangeHistory.createMany({
+                            data: newRows.map(row => ({
+                                weeklyKpiId: row.id,
+                                editorId,
+                                editorName,
+                                action: "LOCKED",
+                                beforeState: { isLocked: false, hasBeenLocked: false },
+                                afterState: { isLocked: true, hasBeenLocked: true },
+                                changes: ["Chốt KPI tuần"],
+                            })),
+                        });
+                    }
                 }
             }
 
-            return { updated, created: missingUserIds.length };
-        });
+            return { updated: rowsToUpdate.length, created: missingUserIds.length };
+        }, { maxWait: 10000, timeout: 15000 });
 
         return NextResponse.json({
             success: true,
