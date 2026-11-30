@@ -33,24 +33,6 @@ const getBgColor = (role: string) => {
     return 'bg-slate-100';
 };
 
-// targetDetails có thể là [] khi chưa giao KPI chi tiết.
-// Không giả định thời lượng bằng 0 khi backend không có dòng chỉ tiêu.
-const getKpiStrings = (nodeData: any): string[] => {
-    const details = Array.isArray(nodeData?.targetDetails)
-        ? nodeData.targetDetails
-        : Array.isArray(nodeData?.currentWeekStats?.targetDetails)
-            ? nodeData.currentWeekStats.targetDetails
-            : [];
-
-    const rows = details
-        .filter((td: any) => td && td.targetCount !== undefined && td.targetCount !== null && Number.isFinite(Number(td.targetCount)) && Number(td.targetCount) >= 0)
-        .map((td: any) => `KPI: ${Number(td.targetCount)} bài ${Number(td.duration) || 0} phút${td.isRework ? ' (sửa)' : ''}`);
-
-    if (rows.length > 0) return rows;
-    const target = nodeData?.target ?? nodeData?.currentWeekStats?.target;
-    return [`KPI: ${Number.isFinite(Number(target)) && target !== undefined && target !== null ? Number(target) : 0} bài`];
-};
-
 export default function CustomNode({ data }: { data: any }) {
     const targetPos = data.targetPosition === 'left' ? Position.Left : Position.Top;
     const bgColor = getBgColor(data.role);
@@ -69,8 +51,15 @@ export default function CustomNode({ data }: { data: any }) {
                 </div>
 
                 {data.users.map((u: any, idx: number) => {
-                    const kpiStrings = getKpiStrings(u);
-
+                    let kpiStrings: string[] = [];
+                    if (u.targetDetails && u.targetDetails.length > 0) {
+                        u.targetDetails.forEach((td: any) => {
+                            if (Number(td.targetCount) >= 0) {
+                                kpiStrings.push(`KPI: ${td.targetCount} bài ${td.duration || 0} phút${td.isRework ? ' (sửa)' : ''}`);
+                            }
+                        });
+                    }
+                    
                     return (
                         <div key={idx} className="mb-2 last:mb-0">
                             <div className="text-[14px] md:text-[15px] text-black leading-tight">
@@ -105,9 +94,14 @@ export default function CustomNode({ data }: { data: any }) {
     // 2. NODE ĐƠN LẺ
     // ==========================================
     const roleName = translateRole(data.role);
-    const roleKey = String(data.role || "").trim().toUpperCase();
-    const isStructuralNode = ["KÊNH", "PHÒNG BAN", "TEAM", "SƠ ĐỒ TỔ CHỨC"].includes(roleKey);
-    const kpiStrings = isStructuralNode ? [] : getKpiStrings(data);
+    let kpiStrings: string[] = [];
+    if (data.targetDetails && data.targetDetails.length > 0) {
+         data.targetDetails.forEach((td: any) => {
+             if (Number(td.targetCount) >= 0) {
+                 kpiStrings.push(`KPI: ${td.targetCount} bài ${td.duration || 0} phút${td.isRework ? ' (sửa)' : ''}`);
+             }
+         });
+    }
 
     return (
         <div className={`relative px-4 py-3 rounded-xl border border-slate-800 shadow-sm w-[220px] md:w-[240px] ${bgColor} font-bold text-center`}>
