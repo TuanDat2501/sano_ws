@@ -80,6 +80,8 @@ export async function GET(request: Request) {
             const userLogs = dailyLogs.filter(log => log.userId === user.id);
             // ĐÃ SỬA: Thêm kpiCount?: number vào định nghĩa kiểu dữ liệu
             const dailyReports: Record<string, { hasReported: boolean, kpiCount?: number, links: { name: string, url: string, channelName: string, taskId: string }[] }> = {};
+            // Đếm theo dữ liệu TaskLog gốc, không suy luận khâu từ tiêu đề/link.
+            const countedJobsByDay = new Map<string, Set<string>>();
             
             userLogs.forEach(log => {
                 const detail = log.details || "";
@@ -96,6 +98,15 @@ export async function GET(request: Request) {
 
                 const t = log.task;
                 if (!t) return;
+
+                // Mỗi Task + khâu công việc được tính một lần trong ngày.
+                // Các lần cập nhật PRJ và Video của cùng một task EDIT chỉ tính 1.
+                // Một task có cả EDIT và ANIMATION sẽ tính 2 khâu riêng biệt.
+                const category = String(log.jobCategory || "").toUpperCase();
+                if (["CONTENT", "EDIT", "ANIMATION", "PUBLISH"].includes(category)) {
+                    if (!countedJobsByDay.has(dateKey)) countedJobsByDay.set(dateKey, new Set());
+                    countedJobsByDay.get(dateKey)!.add(`${t.id}_${category}`);
+                }
 
                 const channelName = t.channel?.name || "Chưa chọn kênh";
 
@@ -161,26 +172,8 @@ export async function GET(request: Request) {
                 const uniqueLinks = Array.from(new Set(dailyReports[dateKey].links.map(l => JSON.stringify(l)))).map(l => JSON.parse(l));
                 dailyReports[dateKey].links = uniqueLinks;
 
-                // 🚀 TÍNH TOÁN SỐ LƯỢNG KPI THEO TASK & JOB CATEGORY
-                const kpiCounter = new Set(); 
-                
-                uniqueLinks.forEach((link: any) => {
-                    // Dựa vào linkName để phân loại lại jobCategory tương đối cho báo cáo
-                    let impliedJob = 'GENERAL';
-                    const nameLower = (link.name || "").toLowerCase();
-                    
-                    if (nameLower.includes('kịch bản') || nameLower.includes('bố cục')) impliedJob = 'CONTENT';
-                    else if (nameLower.includes('video') || nameLower.includes('prj') || nameLower.includes('audio') || nameLower.includes('eng')) impliedJob = 'EDIT';
-                    else if (nameLower.includes('chuyển động')) impliedJob = 'ANIMATION';
-                    else if (nameLower.includes('đã đăng') || nameLower.includes('thumb') || nameLower.includes('làm lại')) impliedJob = 'PUBLISH';
-                    
-                    // Ghép taskId và impliedJob thành 1 key duy nhất. 
-                    // Nghĩa là: 1 Task + 1 Khâu = 1 KPI.
-                    kpiCounter.add(`${link.taskId}_${impliedJob}`);
-                });
-
-                // Trả về số lượng đếm được theo chuẩn KPI
-                dailyReports[dateKey].kpiCount = kpiCounter.size; 
+                // Số KPI dựa vào (taskId, jobCategory) của log, không dựa vào link.name.
+                dailyReports[dateKey].kpiCount = countedJobsByDay.get(dateKey)?.size ?? 0;
             });
 
             return {
