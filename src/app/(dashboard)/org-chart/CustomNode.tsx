@@ -54,7 +54,7 @@ export default function CustomNode({ data }: { data: any }) {
                     let kpiStrings: string[] = [];
                     if (u.targetDetails && u.targetDetails.length > 0) {
                         u.targetDetails.forEach((td: any) => {
-                            if (td.targetCount > 0) {
+                            if (Number(td.targetCount) >= 0) {
                                 kpiStrings.push(`KPI: ${td.targetCount} bài ${td.duration || 0} phút${td.isRework ? ' (sửa)' : ''}`);
                             }
                         });
@@ -97,7 +97,7 @@ export default function CustomNode({ data }: { data: any }) {
     let kpiStrings: string[] = [];
     if (data.targetDetails && data.targetDetails.length > 0) {
          data.targetDetails.forEach((td: any) => {
-             if (td.targetCount > 0) {
+             if (Number(td.targetCount) >= 0) {
                  kpiStrings.push(`KPI: ${td.targetCount} bài ${td.duration || 0} phút${td.isRework ? ' (sửa)' : ''}`);
              }
          });
