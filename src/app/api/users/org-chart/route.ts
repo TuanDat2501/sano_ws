@@ -48,15 +48,17 @@ export async function GET(req: Request) {
 
         const kpiReq = new Request(kpiUrl.toString(), { method: "GET", headers: req.headers });
         let kpiList: any[] = [];
-        try {
-            const kpiRes = await getKpiApi(kpiReq);
-            if (kpiRes.ok) {
-                const kpiData = await kpiRes.json();
-                kpiList = kpiData.kpiList || []; 
-            }
-        } catch (error) {
-            console.error("Lỗi khi gọi nội bộ API KPI:", error);
+        // KPI không tải được phải trả lỗi, không được ngầm coi mọi nhân sự có targetDetails = [].
+        const kpiRes = await getKpiApi(kpiReq);
+        if (!kpiRes.ok) {
+            console.error("API KPI trả về lỗi:", kpiRes.status);
+            return NextResponse.json({ error: "Không tải được KPI cho sơ đồ" }, { status: kpiRes.status });
         }
+        const kpiData = await kpiRes.json();
+        if (!Array.isArray(kpiData.kpiList)) {
+            return NextResponse.json({ error: "Dữ liệu KPI không hợp lệ" }, { status: 502 });
+        }
+        kpiList = kpiData.kpiList;
 
         // 2. LẤY USER & CHANNEL 
         const users = await prisma.user.findMany({

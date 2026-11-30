@@ -39,7 +39,7 @@ const getLayoutedElements = (nodes: any[], edges: any[], direction = 'TB') => {
                     // Tính số dòng KPI của nhân sự này
                     if (u.targetDetails && u.targetDetails.length > 0) {
                         u.targetDetails.forEach((td: any) => {
-                            if (td.targetCount > 0) {
+                            if (td.targetCount !== null && td.targetCount !== undefined && Number(td.targetCount) >= 0) {
                                 estimatedHeight += 20; // Chiều cao mỗi dòng KPI
                             }
                         });
@@ -66,7 +66,7 @@ const getLayoutedElements = (nodes: any[], edges: any[], direction = 'TB') => {
             // Tính số dòng KPI
             if (node.data.targetDetails && node.data.targetDetails.length > 0) {
                 node.data.targetDetails.forEach((td: any) => {
-                    if (td.targetCount > 0) {
+                    if (td.targetCount !== null && td.targetCount !== undefined && Number(td.targetCount) >= 0) {
                         estimatedHeight += 20;
                     }
                 });
@@ -372,6 +372,77 @@ const updateSnapshotSurplus = (savedNodes: any[], savedEdges: any[], surplusChan
     });
 };
 
+// Làm mới KPI theo database nhưng giữ nguyên bố cục và thành viên của snapshot.
+// API /api/users/org-chart trả về currentWeekStats theo tuần đã chọn.
+const updateSnapshotKpi = (savedNodes: any[], freshUsers: any[]) => {
+    const usersById = new Map<string, any>(freshUsers.map((u: any) => [String(u.id), u]));
+
+    const getDetails = (user: any): any[] =>
+        Array.isArray(user?.currentWeekStats?.targetDetails) ? user.currentWeekStats.targetDetails : [];
+
+    const forChannelRole = (details: any[], channelId: string | null, role: string): any[] => {
+        const normalizedRole = normalizeGroupRole(role);
+        return details.filter((td: any) => {
+            // Giữ quy tắc cũ: chỉ tiêu chung (không gắn channelId) có thể áp vào Node khâu.
+            if (channelId && td.channelId && String(td.channelId) !== channelId) return false;
+            return normalizeGroupRole(td.jobCategory || td.job || 'CONTENT') === normalizedRole;
+        });
+    };
+
+    return savedNodes.map((node: any) => {
+        const data = node.data || {};
+        if (data.isGroup && Array.isArray(data.users)) {
+            const channelId = node.id.startsWith('group_')
+                ? node.id.slice('group_'.length, -(`_${data.role}`).length)
+                : null;
+            const updatedUsers = data.users.map((member: any) => {
+                const uid = member.id || member.userId || member.fullUserObj?.id;
+                const fresh = uid ? usersById.get(String(uid)) : undefined;
+                if (!fresh) return member;
+                const targetDetails = forChannelRole(getDetails(fresh), channelId, data.role);
+                return {
+                    ...member,
+                    targetDetails,
+                    fullUserObj: { ...member.fullUserObj, currentWeekStats: fresh.currentWeekStats },
+                };
+            });
+            return { ...node, data: { ...data, users: updatedUsers } };
+        }
+
+        // Node hệ thống hoặc kênh không hiển thị KPI trực tiếp.
+        const role = String(data.role || '').trim().toUpperCase();
+        if (['KÊNH', 'PHÒNG BAN', 'TEAM', 'SƠ ĐỒ TỔ CHỨC'].includes(role) || data.isSystemNode) return node;
+        const userId = data.fullUserObj?.id || data.userId || data.employeeId ||
+            (node.id.startsWith('user_unassigned_') ? node.id.slice('user_unassigned_'.length) :
+             node.id.startsWith('user_') ? node.id.slice('user_'.length) : null);
+        const fresh = userId ? usersById.get(String(userId)) : undefined;
+        if (!fresh) return node;
+
+        const allDetails = getDetails(fresh);
+        let targetDetails: any[];
+        if (role === 'LEADER') {
+            // Đồng bộ với nhánh tạo Node LEADER ban đầu.
+            targetDetails = allDetails.filter((td: any) => !td.channelId || td.jobCategory === 'LEADER');
+        } else if (node.id.startsWith('qlk_')) {
+            // Node quản lý kênh: chỉ lấy chỉ tiêu PUBLISH theo các kênh con của mình.
+            // Giữ dữ liệu dạng rỗng của snapshot nếu trước đây chưa hiển thị KPI tại node này.
+            targetDetails = Array.isArray(data.targetDetails) && data.targetDetails.length === 0
+                ? []
+                : allDetails.filter((td: any) => normalizeGroupRole(td.jobCategory || td.job || '') === 'PUBLISHER');
+        } else {
+            targetDetails = allDetails;
+        }
+        return {
+            ...node,
+            data: {
+                ...data,
+                targetDetails,
+                fullUserObj: { ...data.fullUserObj, currentWeekStats: fresh.currentWeekStats },
+            },
+        };
+    });
+};
+
 export default function OrgChartPage() {
     const { showToast } = useToast();
     const [loading, setLoading] = useState(true);
@@ -460,26 +531,37 @@ export default function OrgChartPage() {
                     return;
                 }
 
-                if (!isCurrent && hasSavedData && !forceLiveGenerate) {
-                    // Giữ snapshot cũ, chỉ lấy bài dư MỚI NHẤT từ WeeklyChannelSurplus.
-                    fetch(`/api/surplus/channel?year=${selectedYear}&month=${selectedMonth}&week=${selectedWeek}&includeInactive=1`, { cache: 'no-store' })
-                        .then(async res => {
-                            if (!res.ok) throw new Error('Không tải được bài dư của tuần');
-                            return res.json();
-                        })
-                        .then(surplusRes => {
-                            const savedNodes = savedRes.data.chartData.nodes || [];
-                            const savedEdges = savedRes.data.chartData.edges || [];
-                            setNodes(updateSnapshotSurplus(savedNodes, savedEdges, surplusRes.data || []));
+                if (hasSavedData && !forceLiveGenerate) {
+                    // Snapshot giữ vị trí, dây nối và người trong nhóm; KPI + bài dư lấy mới từ DB.
+                    const savedNodes = savedRes.data.chartData.nodes || [];
+                    const savedEdges = savedRes.data.chartData.edges || [];
+                    Promise.all([
+                        fetch(`/api/users/org-chart?year=${selectedYear}&month=${selectedMonth}&week=${selectedWeek}`, { cache: 'no-store' })
+                            .then(async res => {
+                                if (!res.ok) throw new Error(`Lỗi cập nhật KPI (${res.status})`);
+                                const data = await res.json();
+                                if (!Array.isArray(data)) throw new Error('Dữ liệu nhân sự/KPI không hợp lệ');
+                                return data;
+                            }),
+                        fetch(`/api/surplus/channel?year=${selectedYear}&month=${selectedMonth}&week=${selectedWeek}&includeInactive=1`, { cache: 'no-store' })
+                            .then(async res => {
+                                if (!res.ok) throw new Error(`Lỗi cập nhật bài dư (${res.status})`);
+                                return res.json();
+                            }),
+                    ])
+                        .then(([freshUsers, surplusRes]) => {
+                            const syncedKpi = updateSnapshotKpi(savedNodes, freshUsers);
+                            const syncedNodes = updateSnapshotSurplus(syncedKpi, savedEdges, surplusRes.data || []);
+                            setNodes(syncedNodes);
                             setEdges(savedEdges);
                             setIsViewingSaved(true);
                             setIsUnsavedWarning(false);
                         })
                         .catch(err => {
-                            console.error('Lỗi cập nhật bài dư trên snapshot:', err);
-                            showToast('error', 'Không lấy được bài dư mới nhất, đang hiển thị bản lưu cũ.');
-                            setNodes(savedRes.data.chartData.nodes || []);
-                            setEdges(savedRes.data.chartData.edges || []);
+                            console.error('Lỗi đồng bộ KPI/bài dư trên snapshot:', err);
+                            showToast('error', 'Không đồng bộ được KPI hoặc bài dư; đang giữ dữ liệu bản lưu.');
+                            setNodes(savedNodes);
+                            setEdges(savedEdges);
                             setIsViewingSaved(true);
                             setIsUnsavedWarning(false);
                         })
@@ -897,6 +979,60 @@ export default function OrgChartPage() {
         fetchOrgChartData(false);
     }, [fetchOrgChartData]);
 
+    // Đồng bộ KPI định kỳ khi đang xem snapshot, KHÔNG dựng lại bố cục hay ghi đè bản lưu.
+    // Lấy lại dữ liệu sau mỗi 60 giây, đồng thời trang tự làm mới khi người dùng quay lại tab.
+    useEffect(() => {
+        if (!isViewingSaved || !selectedMonth || !selectedWeek || loading) return;
+        let cancelled = false;
+        let inFlight = false;
+
+        const refreshKpiOnly = async () => {
+            if (inFlight || document.visibilityState !== 'visible') return;
+            inFlight = true;
+            try {
+                const res = await fetch(
+                    `/api/users/org-chart?year=${selectedYear}&month=${selectedMonth}&week=${selectedWeek}`,
+                    { cache: 'no-store' }
+                );
+                if (!res.ok) throw new Error('Không lấy được KPI mới nhất');
+                const freshUsers = await res.json();
+                if (!Array.isArray(freshUsers)) throw new Error('KPI trả về sai định dạng');
+                if (!cancelled) {
+                    setNodes(currentNodes => updateSnapshotKpi(currentNodes, freshUsers));
+                }
+            } catch (error) {
+                // Giữ nguyên KPI đang xem nếu mất kết nối, tránh xoá dữ liệu trên Node.
+                console.error('Không đồng bộ được KPI tự động:', error);
+            } finally {
+                inFlight = false;
+            }
+        };
+
+        const handleVisibility = () => {
+            if (document.visibilityState === 'visible') void refreshKpiOnly();
+        };
+        const intervalId = window.setInterval(() => void refreshKpiOnly(), 60_000);
+        document.addEventListener('visibilitychange', handleVisibility);
+        return () => {
+            cancelled = true;
+            window.clearInterval(intervalId);
+            document.removeEventListener('visibilitychange', handleVisibility);
+        };
+    }, [isViewingSaved, selectedYear, selectedMonth, selectedWeek, loading, setNodes]);
+
+    // Khi Drawer đang mở, thông tin KPI phải bám theo Node vừa được đồng bộ.
+    useEffect(() => {
+        if (!isDrawerOpen) return;
+        setSelectedNodeData((previous: any) => {
+            if (!previous?.nodeId) return previous;
+            const match = nodes.find((n: any) => n.id === previous.nodeId);
+            return match?.data && match.data !== previous.__sourceData
+                ? { ...previous, ...match.data, __sourceData: match.data }
+                : previous;
+        });
+    }, [nodes, isDrawerOpen]);
+
+
     const handleSaveChart = async () => {
         if (!nodes.length || !edges.length) {
             showToast("error", "Sơ đồ đang trống, không thể lưu.");
@@ -1003,9 +1139,9 @@ export default function OrgChartPage() {
                                 onClick={() => fetchOrgChartData(false)}
                                 disabled={loading || isSaving}
                                 className="bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 h-[34px] rounded-lg font-bold text-xs disabled:opacity-50"
-                                title="Đọc lại bài dư mới nhất từ WeeklyChannelSurplus; không lưu hoặc dựng lại snapshot tuần cũ"
+                                title="Lấy mới KPI và bài dư từ database, giữ nguyên vị trí sơ đồ"
                             >
-                                Cập nhật bài dư
+                                Cập nhật KPI & bài dư
                             </button>
                         )}
 

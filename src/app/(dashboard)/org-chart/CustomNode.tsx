@@ -33,6 +33,20 @@ const getBgColor = (role: string) => {
     return 'bg-slate-100';
 };
 
+// Chỉ hiển thị KPI nếu có dòng chỉ tiêu thực sự từ targetDetails.
+// targetCount = 0 là một giá trị hợp lệ và vẫn phải hiển thị.
+const getKpiStrings = (nodeData: any): string[] => {
+    const details = Array.isArray(nodeData?.targetDetails)
+        ? nodeData.targetDetails
+        : Array.isArray(nodeData?.currentWeekStats?.targetDetails)
+            ? nodeData.currentWeekStats.targetDetails
+            : [];
+
+    return details
+        .filter((td: any) => td && td.targetCount !== undefined && td.targetCount !== null && Number.isFinite(Number(td.targetCount)) && Number(td.targetCount) >= 0)
+        .map((td: any) => `KPI: ${Number(td.targetCount)} bài ${Number(td.duration) || 0} phút${td.isRework ? ' (sửa)' : ''}`);
+};
+
 export default function CustomNode({ data }: { data: any }) {
     const targetPos = data.targetPosition === 'left' ? Position.Left : Position.Top;
     const bgColor = getBgColor(data.role);
@@ -51,15 +65,8 @@ export default function CustomNode({ data }: { data: any }) {
                 </div>
 
                 {data.users.map((u: any, idx: number) => {
-                    let kpiStrings: string[] = [];
-                    if (u.targetDetails && u.targetDetails.length > 0) {
-                        u.targetDetails.forEach((td: any) => {
-                            if (Number(td.targetCount) >= 0) {
-                                kpiStrings.push(`KPI: ${td.targetCount} bài ${td.duration || 0} phút${td.isRework ? ' (sửa)' : ''}`);
-                            }
-                        });
-                    }
-                    
+                    const kpiStrings = getKpiStrings(u);
+
                     return (
                         <div key={idx} className="mb-2 last:mb-0">
                             <div className="text-[14px] md:text-[15px] text-black leading-tight">
@@ -94,14 +101,9 @@ export default function CustomNode({ data }: { data: any }) {
     // 2. NODE ĐƠN LẺ
     // ==========================================
     const roleName = translateRole(data.role);
-    let kpiStrings: string[] = [];
-    if (data.targetDetails && data.targetDetails.length > 0) {
-         data.targetDetails.forEach((td: any) => {
-             if (Number(td.targetCount) >= 0) {
-                 kpiStrings.push(`KPI: ${td.targetCount} bài ${td.duration || 0} phút${td.isRework ? ' (sửa)' : ''}`);
-             }
-         });
-    }
+    const roleKey = String(data.role || "").trim().toUpperCase();
+    const isStructuralNode = ["KÊNH", "PHÒNG BAN", "TEAM", "SƠ ĐỒ TỔ CHỨC"].includes(roleKey);
+    const kpiStrings = isStructuralNode ? [] : getKpiStrings(data);
 
     return (
         <div className={`relative px-4 py-3 rounded-xl border border-slate-800 shadow-sm w-[220px] md:w-[240px] ${bgColor} font-bold text-center`}>
