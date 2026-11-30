@@ -372,73 +372,103 @@ const updateSnapshotSurplus = (savedNodes: any[], savedEdges: any[], surplusChan
     });
 };
 
-// Làm mới KPI theo database nhưng giữ nguyên bố cục và thành viên của snapshot.
-// API /api/users/org-chart trả về currentWeekStats theo tuần đã chọn.
-const updateSnapshotKpi = (savedNodes: any[], freshUsers: any[]) => {
+// Làm mới riêng KPI trên bản sơ đồ đã lưu, không thay đổi node/edge/vị trí.
+// Lưu ý: KPI ở Node Kênh thuộc người quản lý kênh (node qlk_ cha),
+// còn KPI của nhóm nhân sự được lọc theo channelId và jobCategory.
+const updateSnapshotKpi = (savedNodes: any[], savedEdges: any[], freshUsers: any[]) => {
     const usersById = new Map<string, any>(freshUsers.map((u: any) => [String(u.id), u]));
+    const nodesById = new Map<string, any>(savedNodes.map((n: any) => [String(n.id), n]));
+    const parentByChild = new Map<string, string>();
+    savedEdges.forEach((e: any) => parentByChild.set(String(e.target), String(e.source)));
 
-    const getDetails = (user: any): any[] =>
-        Array.isArray(user?.currentWeekStats?.targetDetails) ? user.currentWeekStats.targetDetails : [];
+    const readTargets = (userId: any): any[] | null => {
+        const user = usersById.get(String(userId || ''));
+        if (!user) return null; // Nhân sự không có trong response: giữ snapshot, không xóa KPI.
+        return Array.isArray(user.currentWeekStats?.targetDetails)
+            ? user.currentWeekStats.targetDetails
+            : [];
+    };
 
-    const forChannelRole = (details: any[], channelId: string | null, role: string): any[] => {
-        const normalizedRole = normalizeGroupRole(role);
-        return details.filter((td: any) => {
-            // Giữ quy tắc cũ: chỉ tiêu chung (không gắn channelId) có thể áp vào Node khâu.
-            if (channelId && td.channelId && String(td.channelId) !== channelId) return false;
-            return normalizeGroupRole(td.jobCategory || td.job || 'CONTENT') === normalizedRole;
-        });
+    const getGroupChannelId = (node: any): string => {
+        const id = String(node.id || '');
+        const roleSuffix = `_${node.data?.role || ''}`;
+        if (id.startsWith('group_') && id.endsWith(roleSuffix)) {
+            return id.slice('group_'.length, -roleSuffix.length);
+        }
+        const directParent = parentByChild.get(id) || '';
+        return directParent.startsWith('channel_') ? directParent.slice('channel_'.length) : '';
     };
 
     return savedNodes.map((node: any) => {
         const data = node.data || {};
+        const role = normalizeGroupRole(String(data.role || ''));
+
+        // Nhóm Content / Editor / Animation: đồng bộ từng thành viên theo đúng khâu, kênh.
         if (data.isGroup && Array.isArray(data.users)) {
-            const channelId = node.id.startsWith('group_')
-                ? node.id.slice('group_'.length, -(`_${data.role}`).length)
+            const channelId = getGroupChannelId(node);
+            return {
+                ...node,
+                data: {
+                    ...data,
+                    users: data.users.map((member: any) => {
+                        const fresh = usersById.get(String(member.id || member.fullUserObj?.id || ''));
+                        if (!fresh) return member;
+                        const targets = readTargets(fresh.id) || [];
+                        const filtered = targets.filter((td: any) =>
+                            (!td.channelId || String(td.channelId) === channelId) &&
+                            normalizeGroupRole(String(td.jobCategory || td.job || 'CONTENT')) === role
+                        );
+                        return {
+                            ...member,
+                            targetDetails: filtered,
+                            fullUserObj: { ...(member.fullUserObj || {}), ...fresh }
+                        };
+                    })
+                }
+            };
+        }
+
+        // KPI của kênh được ghi ngay trên node channel_, không phải trên node QLK.
+        if (String(node.id).startsWith('channel_')) {
+            const channelId = String(node.id).slice('channel_'.length);
+            const parentId = parentByChild.get(String(node.id)) || '';
+            const parent = nodesById.get(parentId);
+            const managerId = parentId.startsWith('qlk_')
+                ? (parent?.data?.fullUserObj?.id || parentId.slice(4).split('_team_')[0])
                 : null;
-            const updatedUsers = data.users.map((member: any) => {
-                const uid = member.id || member.userId || member.fullUserObj?.id;
-                const fresh = uid ? usersById.get(String(uid)) : undefined;
-                if (!fresh) return member;
-                const targetDetails = forChannelRole(getDetails(fresh), channelId, data.role);
-                return {
-                    ...member,
-                    targetDetails,
-                    fullUserObj: { ...member.fullUserObj, currentWeekStats: fresh.currentWeekStats },
-                };
-            });
-            return { ...node, data: { ...data, users: updatedUsers } };
+            if (!managerId) return node; // Kênh không có QLK: giữ trạng thái snapshot.
+            const targets = readTargets(managerId);
+            if (targets === null) return node;
+            const channelTargets = targets.filter((td: any) =>
+                String(td.channelId || '') === channelId &&
+                ['PUBLISHER', 'UNKNOWN'].includes(normalizeGroupRole(String(td.jobCategory || '')))
+            );
+            return { ...node, data: { ...data, targetDetails: channelTargets } };
         }
 
-        // Node hệ thống hoặc kênh không hiển thị KPI trực tiếp.
-        const role = String(data.role || '').trim().toUpperCase();
-        if (['KÊNH', 'PHÒNG BAN', 'TEAM', 'SƠ ĐỒ TỔ CHỨC'].includes(role) || data.isSystemNode) return node;
-        const userId = data.fullUserObj?.id || data.userId || data.employeeId ||
-            (node.id.startsWith('user_unassigned_') ? node.id.slice('user_unassigned_'.length) :
-             node.id.startsWith('user_') ? node.id.slice('user_'.length) : null);
-        const fresh = userId ? usersById.get(String(userId)) : undefined;
-        if (!fresh) return node;
+        // Node quản lý kênh cố ý không hiển thị KPI để tránh lặp với các node Kênh.
+        if (String(node.id).startsWith('qlk_')) return node;
 
-        const allDetails = getDetails(fresh);
-        let targetDetails: any[];
-        if (role === 'LEADER') {
-            // Đồng bộ với nhánh tạo Node LEADER ban đầu.
-            targetDetails = allDetails.filter((td: any) => !td.channelId || td.jobCategory === 'LEADER');
-        } else if (node.id.startsWith('qlk_')) {
-            // Node quản lý kênh: chỉ lấy chỉ tiêu PUBLISH theo các kênh con của mình.
-            // Giữ dữ liệu dạng rỗng của snapshot nếu trước đây chưa hiển thị KPI tại node này.
-            targetDetails = Array.isArray(data.targetDetails) && data.targetDetails.length === 0
-                ? []
-                : allDetails.filter((td: any) => normalizeGroupRole(td.jobCategory || td.job || '') === 'PUBLISHER');
-        } else {
-            targetDetails = allDetails;
-        }
+        // Các node cấu trúc không có KPI nhân sự.
+        if (['TEAM', 'PHÒNG BAN', 'SƠ ĐỒ TỔ CHỨC'].includes(String(data.role || '').toUpperCase())) return node;
+
+        // Node nhân sự/Leader đơn lẻ.
+        const userId = data.fullUserObj?.id ||
+            (String(node.id).startsWith('user_unassigned_') ? String(node.id).slice('user_unassigned_'.length) :
+             String(node.id).startsWith('user_') ? String(node.id).slice('user_'.length) : null);
+        if (!userId) return node;
+        const targets = readTargets(userId);
+        if (targets === null) return node;
+        const filtered = role === 'LEADER'
+            ? targets.filter((td: any) => !td.channelId || td.jobCategory === 'LEADER')
+            : targets;
         return {
             ...node,
             data: {
                 ...data,
-                targetDetails,
-                fullUserObj: { ...data.fullUserObj, currentWeekStats: fresh.currentWeekStats },
-            },
+                targetDetails: filtered,
+                fullUserObj: { ...(data.fullUserObj || {}), ...usersById.get(String(userId)) }
+            }
         };
     });
 };
@@ -532,40 +562,41 @@ export default function OrgChartPage() {
                 }
 
                 if (hasSavedData && !forceLiveGenerate) {
-                    // Snapshot giữ vị trí, dây nối và người trong nhóm; KPI + bài dư lấy mới từ DB.
+                    // Snapshot chỉ giữ cấu trúc và tọa độ: KPI/bài dư luôn lấy mới từ DB.
                     const savedNodes = savedRes.data.chartData.nodes || [];
                     const savedEdges = savedRes.data.chartData.edges || [];
-                    Promise.all([
+                    Promise.allSettled([
                         fetch(`/api/users/org-chart?year=${selectedYear}&month=${selectedMonth}&week=${selectedWeek}`, { cache: 'no-store' })
                             .then(async res => {
-                                if (!res.ok) throw new Error(`Lỗi cập nhật KPI (${res.status})`);
-                                const data = await res.json();
-                                if (!Array.isArray(data)) throw new Error('Dữ liệu nhân sự/KPI không hợp lệ');
-                                return data;
+                                if (!res.ok) throw new Error(`Lỗi tải KPI: HTTP ${res.status}`);
+                                const users = await res.json();
+                                if (!Array.isArray(users)) throw new Error('Dữ liệu nhân sự/KPI không hợp lệ');
+                                return users;
                             }),
                         fetch(`/api/surplus/channel?year=${selectedYear}&month=${selectedMonth}&week=${selectedWeek}&includeInactive=1`, { cache: 'no-store' })
                             .then(async res => {
-                                if (!res.ok) throw new Error(`Lỗi cập nhật bài dư (${res.status})`);
+                                if (!res.ok) throw new Error(`Lỗi tải bài dư: HTTP ${res.status}`);
                                 return res.json();
-                            }),
-                    ])
-                        .then(([freshUsers, surplusRes]) => {
-                            const syncedKpi = updateSnapshotKpi(savedNodes, freshUsers);
-                            const syncedNodes = updateSnapshotSurplus(syncedKpi, savedEdges, surplusRes.data || []);
-                            setNodes(syncedNodes);
-                            setEdges(savedEdges);
-                            setIsViewingSaved(true);
-                            setIsUnsavedWarning(false);
-                        })
-                        .catch(err => {
-                            console.error('Lỗi đồng bộ KPI/bài dư trên snapshot:', err);
-                            showToast('error', 'Không đồng bộ được KPI hoặc bài dư; đang giữ dữ liệu bản lưu.');
-                            setNodes(savedNodes);
-                            setEdges(savedEdges);
-                            setIsViewingSaved(true);
-                            setIsUnsavedWarning(false);
-                        })
-                        .finally(() => setLoading(false));
+                            })
+                    ]).then(([kpiResult, surplusResult]) => {
+                        let updated = savedNodes;
+                        if (kpiResult.status === 'fulfilled') {
+                            updated = updateSnapshotKpi(updated, savedEdges, kpiResult.value);
+                        } else {
+                            console.error('Lỗi đồng bộ KPI trên snapshot:', kpiResult.reason);
+                            showToast('error', 'Không tải được KPI mới nhất, đang giữ dữ liệu KPI đã lưu.');
+                        }
+                        if (surplusResult.status === 'fulfilled') {
+                            updated = updateSnapshotSurplus(updated, savedEdges, surplusResult.value.data || []);
+                        } else {
+                            console.error('Lỗi đồng bộ bài dư trên snapshot:', surplusResult.reason);
+                            showToast('error', 'Không tải được bài dư mới nhất, đang giữ dữ liệu bài dư đã lưu.');
+                        }
+                        setNodes(updated);
+                        setEdges(savedEdges);
+                        setIsViewingSaved(true);
+                        setIsUnsavedWarning(false);
+                    }).finally(() => setLoading(false));
                     return;
                 }
 
@@ -979,60 +1010,6 @@ export default function OrgChartPage() {
         fetchOrgChartData(false);
     }, [fetchOrgChartData]);
 
-    // Đồng bộ KPI định kỳ khi đang xem snapshot, KHÔNG dựng lại bố cục hay ghi đè bản lưu.
-    // Lấy lại dữ liệu sau mỗi 60 giây, đồng thời trang tự làm mới khi người dùng quay lại tab.
-    useEffect(() => {
-        if (!isViewingSaved || !selectedMonth || !selectedWeek || loading) return;
-        let cancelled = false;
-        let inFlight = false;
-
-        const refreshKpiOnly = async () => {
-            if (inFlight || document.visibilityState !== 'visible') return;
-            inFlight = true;
-            try {
-                const res = await fetch(
-                    `/api/users/org-chart?year=${selectedYear}&month=${selectedMonth}&week=${selectedWeek}`,
-                    { cache: 'no-store' }
-                );
-                if (!res.ok) throw new Error('Không lấy được KPI mới nhất');
-                const freshUsers = await res.json();
-                if (!Array.isArray(freshUsers)) throw new Error('KPI trả về sai định dạng');
-                if (!cancelled) {
-                    setNodes(currentNodes => updateSnapshotKpi(currentNodes, freshUsers));
-                }
-            } catch (error) {
-                // Giữ nguyên KPI đang xem nếu mất kết nối, tránh xoá dữ liệu trên Node.
-                console.error('Không đồng bộ được KPI tự động:', error);
-            } finally {
-                inFlight = false;
-            }
-        };
-
-        const handleVisibility = () => {
-            if (document.visibilityState === 'visible') void refreshKpiOnly();
-        };
-        const intervalId = window.setInterval(() => void refreshKpiOnly(), 60_000);
-        document.addEventListener('visibilitychange', handleVisibility);
-        return () => {
-            cancelled = true;
-            window.clearInterval(intervalId);
-            document.removeEventListener('visibilitychange', handleVisibility);
-        };
-    }, [isViewingSaved, selectedYear, selectedMonth, selectedWeek, loading, setNodes]);
-
-    // Khi Drawer đang mở, thông tin KPI phải bám theo Node vừa được đồng bộ.
-    useEffect(() => {
-        if (!isDrawerOpen) return;
-        setSelectedNodeData((previous: any) => {
-            if (!previous?.nodeId) return previous;
-            const match = nodes.find((n: any) => n.id === previous.nodeId);
-            return match?.data && match.data !== previous.__sourceData
-                ? { ...previous, ...match.data, __sourceData: match.data }
-                : previous;
-        });
-    }, [nodes, isDrawerOpen]);
-
-
     const handleSaveChart = async () => {
         if (!nodes.length || !edges.length) {
             showToast("error", "Sơ đồ đang trống, không thể lưu.");
@@ -1139,7 +1116,7 @@ export default function OrgChartPage() {
                                 onClick={() => fetchOrgChartData(false)}
                                 disabled={loading || isSaving}
                                 className="bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 h-[34px] rounded-lg font-bold text-xs disabled:opacity-50"
-                                title="Lấy mới KPI và bài dư từ database, giữ nguyên vị trí sơ đồ"
+                                title="Lấy KPI và bài dư mới nhất từ database, giữ nguyên bố cục sơ đồ đã lưu"
                             >
                                 Cập nhật KPI & bài dư
                             </button>
