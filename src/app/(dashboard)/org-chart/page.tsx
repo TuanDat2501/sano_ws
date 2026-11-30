@@ -16,6 +16,13 @@ const nodeTypes = {
     custom: CustomNode,
 };
 
+// Cùng quy tắc hiển thị KPI với CustomNode: dòng hợp lệ hoặc một dòng KPI 0 mặc định.
+const countDisplayKpiRows = (details: unknown, fallbackZero: boolean): number => {
+    const rows = Array.isArray(details) ? details : [];
+    const count = rows.filter((td: any) => td && td.targetCount !== null && td.targetCount !== undefined && td.targetCount !== '' && Number.isFinite(Number(td.targetCount)) && Number(td.targetCount) >= 0).length;
+    return count || (fallbackZero ? 1 : 0);
+};
+
 const getLayoutedElements = (nodes: any[], edges: any[], direction = 'TB') => {
     const dagreGraph = new dagre.graphlib.Graph();
     dagreGraph.setDefaultEdgeLabel(() => ({}));
@@ -36,14 +43,8 @@ const getLayoutedElements = (nodes: any[], edges: any[], direction = 'TB') => {
                 node.data.users.forEach((u: any) => {
                     estimatedHeight += 24; // Chiều cao cơ bản cho tên nhân sự
                     
-                    // Tính số dòng KPI của nhân sự này
-                    if (u.targetDetails && u.targetDetails.length > 0) {
-                        u.targetDetails.forEach((td: any) => {
-                            if (td.targetCount !== null && td.targetCount !== undefined && Number(td.targetCount) >= 0) {
-                                estimatedHeight += 20; // Chiều cao mỗi dòng KPI
-                            }
-                        });
-                    }
+                    // Nhóm dưới kênh: thiếu targetDetails vẫn hiển thị KPI: 0 bài.
+                    estimatedHeight += countDisplayKpiRows(u.targetDetails, true) * 20;
                 });
             }
 
@@ -63,13 +64,9 @@ const getLayoutedElements = (nodes: any[], edges: any[], direction = 'TB') => {
             
             estimatedHeight += 24; // Tên (Label)
 
-            // Tính số dòng KPI
-            if (node.data.targetDetails && node.data.targetDetails.length > 0) {
-                node.data.targetDetails.forEach((td: any) => {
-                    if (td.targetCount !== null && td.targetCount !== undefined && Number(td.targetCount) >= 0) {
-                        estimatedHeight += 20;
-                    }
-                });
+            // KPI chỉ hiện ở Node Kênh; các cấp cao hơn không hiện chỉ tiêu.
+            if (String(node.data.role || '').trim().toUpperCase() === 'KÊNH') {
+                estimatedHeight += countDisplayKpiRows(node.data.targetDetails, true) * 20;
             }
 
             // Tính số dòng Dư (Nếu không phải các node hệ thống)

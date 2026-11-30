@@ -33,6 +33,16 @@ const getBgColor = (role: string) => {
     return 'bg-slate-100';
 };
 
+// KPI 0 chỉ là giá trị hiển thị ở sơ đồ; không tạo bản ghi trong database.
+// Chỉ Node Kênh và các nhóm khâu bên dưới Kênh mới được sinh mặc định.
+const getDisplayKpiStrings = (details: unknown, fallbackZero: boolean): string[] => {
+    const rows = Array.isArray(details) ? details : [];
+    const strings = rows
+        .filter((td: any) => td && td.targetCount !== null && td.targetCount !== undefined && td.targetCount !== '' && Number.isFinite(Number(td.targetCount)) && Number(td.targetCount) >= 0)
+        .map((td: any) => `KPI: ${Number(td.targetCount)} bài ${Number(td.duration) || 0} phút${td.isRework ? ' (sửa)' : ''}`);
+    return strings.length > 0 ? strings : (fallbackZero ? ['KPI: 0 bài'] : []);
+};
+
 export default function CustomNode({ data }: { data: any }) {
     const targetPos = data.targetPosition === 'left' ? Position.Left : Position.Top;
     const bgColor = getBgColor(data.role);
@@ -51,15 +61,8 @@ export default function CustomNode({ data }: { data: any }) {
                 </div>
 
                 {data.users.map((u: any, idx: number) => {
-                    let kpiStrings: string[] = [];
-                    if (u.targetDetails && u.targetDetails.length > 0) {
-                        u.targetDetails.forEach((td: any) => {
-                            if (Number(td.targetCount) >= 0) {
-                                kpiStrings.push(`KPI: ${td.targetCount} bài ${td.duration || 0} phút${td.isRework ? ' (sửa)' : ''}`);
-                            }
-                        });
-                    }
-                    
+                    const kpiStrings = getDisplayKpiStrings(u.targetDetails, true);
+
                     return (
                         <div key={idx} className="mb-2 last:mb-0">
                             <div className="text-[14px] md:text-[15px] text-black leading-tight">
@@ -94,14 +97,9 @@ export default function CustomNode({ data }: { data: any }) {
     // 2. NODE ĐƠN LẺ
     // ==========================================
     const roleName = translateRole(data.role);
-    let kpiStrings: string[] = [];
-    if (data.targetDetails && data.targetDetails.length > 0) {
-         data.targetDetails.forEach((td: any) => {
-             if (Number(td.targetCount) >= 0) {
-                 kpiStrings.push(`KPI: ${td.targetCount} bài ${td.duration || 0} phút${td.isRework ? ' (sửa)' : ''}`);
-             }
-         });
-    }
+    // Chỉ hiển thị KPI từ Node Kênh trở xuống; QLK, Leader, HR và BGĐ không hiện KPI.
+    const isChannel = String(data.role || '').trim().toUpperCase() === 'KÊNH';
+    const kpiStrings = isChannel ? getDisplayKpiStrings(data.targetDetails, true) : [];
 
     return (
         <div className={`relative px-4 py-3 rounded-xl border border-slate-800 shadow-sm w-[220px] md:w-[240px] ${bgColor} font-bold text-center`}>
