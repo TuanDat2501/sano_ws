@@ -182,11 +182,21 @@ const TargetSettingModal = ({ isOpen, onClose, user, onSave }: any) => {
     };
 
     const handleSave = () => {
-        const cleanDetails = details.filter(d => Number(d.targetCount) > 0);
+        // Giữ dòng KPI được giao 0 bài; chỉ bỏ các dòng chưa nhập/không hợp lệ.
+        const cleanDetails = details.filter(d =>
+            d.targetCount !== null &&
+            d.targetCount !== undefined &&
+            d.targetCount !== '' &&
+            Number.isInteger(Number(d.targetCount)) &&
+            Number(d.targetCount) >= 0
+        );
         const total = cleanDetails.reduce((sum, d) => sum + Number(d.targetCount), 0);
         
-        // Chỉ gửi ghi chú thủ công; lịch sử thuộc quyền quản lý của API.
-        onSave(user.userId, total, cleanDetails, note.trim()); 
+        // 🚀 BẢO LƯU LỊCH SỬ KHI LƯU TỪ MODAL
+        const { historyStr } = processLogs(user.note);
+        const fullNoteToSave = note ? `${note.trim()}\n\n${historyStr}`.trim() : historyStr;
+        
+        onSave(user.userId, total, cleanDetails, fullNoteToSave); 
         onClose();
     };
 
@@ -277,7 +287,7 @@ const TargetSettingModal = ({ isOpen, onClose, user, onSave }: any) => {
                                                         </td>
                                                         <td className="p-2">
                                                             <input 
-                                                                type="number" min="1" 
+                                                                type="number" min="0" 
                                                                 className="w-full bg-white border-2 border-blue-200 rounded-lg p-2 text-sm font-black text-center text-blue-600 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
                                                                 value={d.targetCount}
                                                                 onChange={e => handleChangeRow(d.id, 'targetCount', Number(e.target.value))}
@@ -517,7 +527,7 @@ export default function KpiTeamTable({
                                 const isCellBlocked = isLockedStatus && !isAdminOrHR;
                                 
                                 // 🚀 ÁP DỤNG BỘ LỌC ĐỂ BÓC TÁCH RIÊNG PHẦN GHI CHÚ NHẬP TAY RA KHỎI SYSTEM LOG
-                                const { manualNote, historyStr, historyLogs } = processLogs(user.note);
+                                const { manualNote, historyStr, latestLog, historyLogs } = processLogs(user.note);
 
                                 return (
                                     <tr key={user.userId} className="transition-colors group odd:bg-white even:bg-slate-50/80 hover:bg-blue-50/40 cursor-pointer" onClick={() => onRowClick(user.userId)}>
@@ -579,7 +589,7 @@ export default function KpiTeamTable({
                                                 >
                                                     <div className={`font-black text-[15px] flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg transition-colors border w-fit mx-auto shadow-sm ${isLockedStatus ? 'bg-slate-100 border-slate-200' : 'text-blue-600 bg-white border-transparent group-hover/cell:border-blue-200'}`}>
                                                         {isLockedStatus ? <Lock size={14} className={`shrink-0 ${isAdminOrHR ? 'text-red-500' : 'text-slate-500 opacity-60'}`} /> : <Target size={14} className="opacity-60 shrink-0" />}
-                                                        {user.targetValue > 0 ? (
+                                                        {(Number(user.targetValue) > 0 || (Array.isArray(user.targetDetails) && user.targetDetails.length > 0)) ? (
                                                             <div className="flex flex-col items-center leading-none gap-0.5 mt-0.5">
                                                                 <span className={`drop-shadow-sm leading-none ${isLockedStatus ? 'text-slate-600' : ''}`}>{user.targetValue}</span>
                                                                 {user.targetDetails?.length > 0 && <span className={`text-[8px] font-bold uppercase tracking-widest px-1 rounded border ${isCellBlocked ? 'text-slate-500 bg-slate-200 border-slate-300' : 'text-blue-500 bg-blue-50 border-blue-100'}`}>Chi tiết</span>}
@@ -609,29 +619,32 @@ export default function KpiTeamTable({
                                                     />
                                                 </td>
 
-                                                {/* Chỉ hiển thị tóm tắt; toàn bộ lịch sử nằm trong KpiDrawer. */}
-                                                <td className="border border-slate-200 p-2 align-middle bg-inherit" onClick={e => e.stopPropagation()}>
-                                                    <div className="flex flex-col items-start gap-1.5">
-                                                        {user.oldTargetValue != null && user.oldTargetValue !== user.targetValue && (
-                                                            <span className="inline-flex w-fit items-center gap-1 rounded border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-600">
-                                                                Target Cũ: <span className="line-through opacity-70">{user.oldTargetValue}</span>
-                                                            </span>
-                                                        )}
-                                                        {(Number(user.kpiHistory?.filter((h: any) => h.action === "POSTLOCK_EDIT").length || 0) + historyLogs.length) > 0 ? (
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => onRowClick(user.userId)}
-                                                            title="Mở chi tiết KPI để xem toàn bộ lịch sử sửa đổi"
-                                                            className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
-                                                        >
-                                                            <FileText size={13} className="shrink-0 text-slate-400" />
-                                                            <span>{(user.kpiHistory?.filter((h: any) => h.action === "POSTLOCK_EDIT").length || 0) + historyLogs.length} lần sửa</span>
-                                                            <Eye size={12} className="shrink-0 text-blue-500" />
-                                                        </button>
+                                                {/* Lịch sử đúng nghĩa: chỉ hiển thị các sự kiện có timestamp.
+                                                    oldTargetValue là giá trị lưu phụ trợ, không phải một sự kiện. */}
+                                                <td className="border border-slate-200 p-2 text-[11px] font-medium align-middle bg-inherit" onClick={e => e.stopPropagation()}>
+                                                    {historyLogs.length > 0 ? (
+                                                        <div className="min-w-[190px] max-w-[300px] space-y-1.5">
+                                                            <div className="whitespace-pre-wrap break-words rounded-lg border border-blue-100 bg-blue-50/60 px-2 py-1.5 text-[11px] leading-relaxed text-slate-700">
+                                                                {latestLog}
+                                                            </div>
+                                                            {historyLogs.length > 1 && (
+                                                                <details className="group/history">
+                                                                    <summary className="cursor-pointer select-none text-[10px] font-semibold text-blue-600 hover:text-blue-800">
+                                                                        Xem {historyLogs.length - 1} lần chỉnh sửa trước
+                                                                    </summary>
+                                                                    <div className="mt-2 max-h-52 space-y-1.5 overflow-y-auto custom-scrollbar">
+                                                                        {historyLogs.slice(0, -1).reverse().map((entry, i) => (
+                                                                            <div key={i} className="whitespace-pre-wrap break-words rounded-lg border border-slate-200 bg-white p-2 text-[11px] leading-relaxed text-slate-600">
+                                                                                {entry}
+                                                                            </div>
+                                                                        ))}
+                                                                    </div>
+                                                                </details>
+                                                            )}
+                                                        </div>
                                                     ) : (
-                                                        <span className="text-[11px] text-slate-400">Chưa có sửa đổi</span>
-                                                        )}
-                                                    </div>
+                                                        <span className="italic text-slate-400">Chưa có lịch sử sau chốt.</span>
+                                                    )}
                                                 </td>
                                             </>
                                         )}
