@@ -93,7 +93,7 @@ export async function GET(req: Request) {
                         task: {
                             select: {
                                 // 🚀 Lấy cờ isReject lên để lọc rác
-                                id: true, title: true, status: true, duration: true, isRework: true, channelId: true, isReject: true,
+                                id: true, title: true, status: true, duration: true, editExtraDuration: true, isRework: true, channelId: true, isReject: true,
                                 scriptLink: true, englishScriptLink: true, storyboardLink: true, audioLink: true, thumbnailLink: true, videoLink: true, publishLink: true, roughProjectLink: true,
                                 channel: { select: { id: true, name: true } }
                             }
@@ -197,7 +197,13 @@ export async function GET(req: Request) {
                         const jobCategory = uniqueKey.split('_').pop() || 'CONTENT';
                         const channelId = task.channel?.id;
                         const isReworkTask = Boolean(task.isRework);
-                        const actualTaskDuration = Number(task.duration) || 0;
+                        const baseTaskDuration = Math.max(0, Number(task.duration) || 0);
+                        // EDIT được cộng đủ phút nối bài cũ, vẫn chỉ tính 1 bài/Task/khâu.
+                        // CONTENT, ANIMATION và PUBLISH giữ nguyên task.duration.
+                        const extraEditDuration = jobCategory === 'EDIT'
+                            ? Math.max(0, Number(task.editExtraDuration) || 0)
+                            : 0;
+                        const actualTaskDuration = baseTaskDuration + extraEditDuration;
 
                         // 🚀 BƯỚC 2: LỌC KPI THÔNG MINH (SMART FILTER CÂN CẢ 2 BÀI GIỐNG NHAU KHÁC PHÚT)
                         const findSmartTarget = (isChannelSpecific: boolean) => {
@@ -224,9 +230,9 @@ export async function GET(req: Request) {
                             matchedTarget = findSmartTarget(false);
                         }
 
-                        // Thời lượng thực tế luôn lấy từ sản phẩm đã nộp (task.duration).
+                        // Thời lượng thực tế tính theo khâu: EDIT = duration + editExtraDuration.
                         // target.duration chỉ là thời lượng tiêu chuẩn để tính số phút được giao.
-                        // Smart Filter ở trên vẫn xác định đúng dòng chỉ tiêu theo kênh/khâu/mới-sửa.
+                        // Smart Filter ưu tiên khớp tổng phút EDIT; nếu không khớp vẫn fallback theo khâu/kênh.
                         const realDuration = Math.max(0, actualTaskDuration);
 
                         if (matchedTarget) {

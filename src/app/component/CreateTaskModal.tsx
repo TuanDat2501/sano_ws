@@ -62,7 +62,7 @@ export default function CreateTaskModal({ isOpen, onClose, teams, initialData, o
     contentIds: [] as string[], 
     editorIds: [] as string[], 
     animatorIds: [] as string[], 
-    teamId: "", projectId: "", duration: "", publishDate: "", channelId: "", publisherId: "", priority: "NORMAL",
+    teamId: "", projectId: "", duration: "", editExtraDuration: "", publishDate: "", channelId: "", publisherId: "", priority: "NORMAL",
     scriptLink: "", englishScriptLink: "", audioLink: "", storyboardLink: "", thumbnailLink: "", 
     linkProject: "", roughProjectLink: "", animationLink: "", publishLink: "", videoLink: ""
   });
@@ -106,6 +106,7 @@ export default function CreateTaskModal({ isOpen, onClose, teams, initialData, o
           teamId: initialData.teamId || "",
           projectId: initialData.projectId || "",
           duration: initialData.duration || "",
+          editExtraDuration: initialData.editExtraDuration ? String(initialData.editExtraDuration) : "",
           publishDate: initialData.publishDate ? new Date(initialData.publishDate).toISOString().split('T')[0] : "",
           channelId: initialData.channelId || "",
           publisherId: initialData.publisherId || "",
@@ -124,7 +125,7 @@ export default function CreateTaskModal({ isOpen, onClose, teams, initialData, o
         setIsRework(initialData.isRework || false);
       } else {
         setNewTask({ 
-            id: "", title: "", keywords: "", linkContent: "", contentIds: [], editorIds: [], animatorIds: [], teamId: "", projectId: "", duration: "", publishDate: "", channelId: "", publisherId: "", priority: "NORMAL",
+            id: "", title: "", keywords: "", linkContent: "", contentIds: [], editorIds: [], animatorIds: [], teamId: "", projectId: "", duration: "", editExtraDuration: "", publishDate: "", channelId: "", publisherId: "", priority: "NORMAL",
             scriptLink: "", englishScriptLink: "", audioLink: "", storyboardLink: "", thumbnailLink: "", linkProject: "", roughProjectLink: "", animationLink: "", publishLink: "", videoLink: ""
         });
         setIsRework(false);
@@ -205,6 +206,7 @@ export default function CreateTaskModal({ isOpen, onClose, teams, initialData, o
     const payload = { 
         ...newTask, 
         duration: newTask.duration ? Number(newTask.duration) : null,
+        editExtraDuration: newTask.editExtraDuration === "" ? 0 : Number(newTask.editExtraDuration),
         isRework: isRework 
     };
 
@@ -393,6 +395,9 @@ export default function CreateTaskModal({ isOpen, onClose, teams, initialData, o
                     <div>
                       <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1 flex items-center gap-1.5"><Clock size={12} /> Phút <span className="text-red-500">*</span></label>
                       <input required type="number" min="1" className="w-full mt-1 bg-indigo-50 border border-indigo-100 rounded-xl p-2.5 text-sm text-indigo-900 placeholder:text-indigo-400 outline-none font-black focus:border-indigo-500 focus:bg-white" placeholder="Thời lượng..." value={newTask.duration} onChange={(e) => setNewTask({ ...newTask, duration: e.target.value })} />
+                      <label className="text-[10px] font-black text-indigo-700 uppercase tracking-widest ml-1 mt-3 block">+ Phút nối bài cũ cho Editor (không bắt buộc)</label>
+                      <input type="number" min="0" step="1" className="w-full mt-1 bg-amber-50 border border-amber-200 rounded-xl p-2.5 text-sm text-amber-900 placeholder:text-amber-400 outline-none font-black focus:border-amber-500 focus:bg-white" placeholder="VD: 60 (để trống = 0)" value={newTask.editExtraDuration} onChange={(e) => setNewTask({ ...newTask, editExtraDuration: e.target.value })} />
+                      {/* <p className="text-[11px] text-slate-500 mt-1">Chỉ cộng thêm phút KPI cho khâu EDIT. Ví dụ 120 + 60 = 180 phút, vẫn 1 bài.</p> */}
                     </div>
                     <div>
                       <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1 flex items-center gap-1.5"><CalendarDays size={12} /> Ngày Hoành Thành</label>

@@ -86,7 +86,7 @@ export async function GET(req: Request, context: any) {
                     task: {
                         select: {
                             // 🚀 CÓ isReject ĐỂ TRỪ KPI NGAY TỪ GỐC
-                            id: true, title: true, status: true, duration: true, isRework: true, channelId: true, isReject: true,
+                            id: true, title: true, status: true, duration: true, editExtraDuration: true, isRework: true, channelId: true, isReject: true,
                             scriptLink: true, englishScriptLink: true, storyboardLink: true, audioLink: true, thumbnailLink: true, videoLink: true, publishLink: true, roughProjectLink: true, animationLink: true,
                             channel: { select: { id: true, name: true } }
                         }
@@ -199,7 +199,12 @@ export async function GET(req: Request, context: any) {
                 const channelId = task.channel?.id;
                 const isReworkTask = Boolean(task.isRework);
                 
-                const actualTaskDuration = Number(task.duration) || 0;
+                // Giữ 1 bài/Task/khâu; chỉ EDIT cộng thêm số phút nối bài cũ.
+                const baseDuration = Math.max(0, Number(task.duration) || 0);
+                const extraEditDuration = jobCategory === 'EDIT'
+                    ? Math.max(0, Number(task.editExtraDuration) || 0)
+                    : 0;
+                const actualTaskDuration = baseDuration + extraEditDuration;
 
                 // 🚀 LỌC KPI THÔNG MINH (SMART FILTER)
                 const findSmartTarget = (isChannelSpecific: boolean) => {
@@ -226,8 +231,9 @@ export async function GET(req: Request, context: any) {
                     matchedTarget = findSmartTarget(false);
                 }
 
-                // Lấy thời lượng của bài (ưu tiên thời lượng trong chỉ tiêu, nếu không có thì lấy thời lượng thật của Task)
-                const tDuration = Number(matchedTarget?.duration || actualTaskDuration);
+                // Phút thực tế luôn tính từ Task, không thay bằng thời lượng KPI được giao.
+                // EDIT = duration + editExtraDuration; các khâu khác = duration.
+                const tDuration = actualTaskDuration;
 
                 // ĐẾM SỐ LƯỢNG VÀO "CHỈ TIÊU CHI TIẾT" NẾU CÓ GIAO
                 if (matchedTarget) {

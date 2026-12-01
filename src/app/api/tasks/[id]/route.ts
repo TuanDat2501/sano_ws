@@ -119,6 +119,14 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
                 if (rawBody.teamId !== undefined) body.teamId = rawBody.teamId;
                 if (rawBody.projectId !== undefined) body.projectId = rawBody.projectId || null;
                 if (rawBody.duration !== undefined) body.duration = rawBody.duration;
+                if (rawBody.editExtraDuration !== undefined) {
+                    const extraEditMinutes = rawBody.editExtraDuration == null || rawBody.editExtraDuration === ""
+                        ? 0 : Number(rawBody.editExtraDuration);
+                    if (!Number.isSafeInteger(extraEditMinutes) || extraEditMinutes < 0) {
+                        throw new Error("Phút nối bài cũ phải là số nguyên không âm");
+                    }
+                    body.editExtraDuration = extraEditMinutes;
+                }
                 if (rawBody.channelId !== undefined) body.channelId = rawBody.channelId || null;
                 if (rawBody.priority !== undefined) body.priority = rawBody.priority;
                 
@@ -358,6 +366,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
                     teamId: body.teamId !== undefined ? body.teamId : undefined,
                     projectId: body.projectId !== undefined ? body.projectId : undefined,
                     duration: body.duration !== undefined ? body.duration : undefined,
+                    editExtraDuration: body.editExtraDuration !== undefined ? body.editExtraDuration : undefined,
                     note: body.note !== undefined ? body.note : undefined,
                     channelId: body.channelId !== undefined ? body.channelId : undefined,
                     priority: body.priority !== undefined ? body.priority : undefined,

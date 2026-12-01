@@ -123,6 +123,16 @@ export default function KpiEmployeeDetail({ activeKpi, isLoading }: { activeKpi:
         return cleanAndExtractUrl(rawLink);
     };
 
+    // Cùng cách tính với API KPI: chỉ báo cáo EDIT mới cộng phút nối bài cũ.
+    // Đây là dữ liệu hiển thị, không thay đổi kết quả KPI hoặc TaskLog.
+    const getSubmittedDuration = (log: any) => {
+        const baseMinutes = Math.max(0, Number(log.task?.duration) || 0);
+        const extraMinutes = String(log.jobCategory || '').toUpperCase() === 'EDIT'
+            ? Math.max(0, Number(log.task?.editExtraDuration) || 0)
+            : 0;
+        return { baseMinutes, extraMinutes, totalMinutes: baseMinutes + extraMinutes };
+    };
+
     const overallPercent = Math.max(0, Number(activeKpi?.percent) || 0);
     const formatNumber = (value: any) => (Number(value) || 0).toLocaleString("vi-VN");
 
@@ -234,7 +244,10 @@ export default function KpiEmployeeDetail({ activeKpi, isLoading }: { activeKpi:
                                             <div className="flex items-start justify-between gap-3">
                                                 <div className="min-w-0 flex-1">
                                                     {targetUrl ? <a href={targetUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-sm font-bold text-blue-700 hover:underline">{log.task?.title || 'Task không xác định'} <ExternalLink size={12} className="shrink-0" /></a> : <p className="text-sm font-bold text-slate-800">{log.task?.title || 'Task không xác định'}</p>}
-                                                    <p className="mt-1 text-[11px] text-slate-500">{log.task?.channel?.name || 'Chưa gắn kênh'} · {log.task?.duration ? `${formatNumber(log.task.duration)} phút` : '—'}</p>
+                                                    <p className="mt-1 text-[11px] text-slate-500">{log.task?.channel?.name || 'Chưa gắn kênh'} · {formatNumber(getSubmittedDuration(log).totalMinutes)} phút
+                                                        {getSubmittedDuration(log).extraMinutes > 0 && (
+                                                            <span className="block text-[10px] text-blue-700">{formatNumber(getSubmittedDuration(log).baseMinutes)} phút mới + {formatNumber(getSubmittedDuration(log).extraMinutes)} phút nối bài cũ</span>
+                                                        )}</p>
                                                 </div>
                                                 <span className="shrink-0 text-[10px] text-slate-400">{new Date(log.createdAt).toLocaleDateString('vi-VN')}</span>
                                             </div>
@@ -262,7 +275,14 @@ export default function KpiEmployeeDetail({ activeKpi, isLoading }: { activeKpi:
                                                     <div className="mt-1 flex flex-wrap gap-1"><span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${badge.color}`}>{badge.text}</span>{log.task?.isRework && <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-600">Sửa lại</span>}</div>
                                                 </td>
                                                 <td className="truncate px-3 py-3 align-top text-xs text-slate-600" title={log.task?.channel?.name}>{log.task?.channel?.name || '—'}</td>
-                                                <td className="px-3 py-3 text-right align-top text-xs font-semibold text-slate-700">{log.task?.duration ? formatNumber(log.task.duration) : '—'}</td>
+                                                <td className="px-3 py-3 text-right align-top text-xs font-semibold text-slate-700">
+                                                    <span className="block">{formatNumber(getSubmittedDuration(log).totalMinutes)}</span>
+                                                    {getSubmittedDuration(log).extraMinutes > 0 && (
+                                                        <span className="mt-1 block whitespace-nowrap text-[10px] font-medium text-blue-700" title="Phút dựng mới + phút nối bài cũ">
+                                                            {formatNumber(getSubmittedDuration(log).baseMinutes)} mới + {formatNumber(getSubmittedDuration(log).extraMinutes)} nối
+                                                        </span>
+                                                    )}
+                                                </td>
                                                 <td className="px-3 py-3 align-top text-xs text-slate-500"><span className="block">{new Date(log.createdAt).toLocaleDateString('vi-VN')}</span><span className="text-[10px]">{new Date(log.createdAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}</span></td>
                                                 <td className="px-3 py-3 text-center align-top"><CheckCircle2 size={16} className="mx-auto text-emerald-600" aria-label="Đã nộp" /></td>
                                             </tr>

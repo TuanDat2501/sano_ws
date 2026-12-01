@@ -166,12 +166,18 @@ export async function POST(req: Request) {
     const body = await req.json();
     
     const { 
-        title, linkContent, teamId, projectId, channelId, duration, note, keywords, publishDate, priority,
+        title, linkContent, teamId, projectId, channelId, duration, editExtraDuration, note, keywords, publishDate, priority,
         scriptLink, englishScriptLink, storyboardLink, audioLink, thumbnailLink, videoLink, publishLink, linkProject, roughProjectLink, animationLink,
         publisherId, isRework,
         contentIds = [], editorIds = [], animatorIds = [] 
     } = body;
     
+    // Thời lượng ghép thêm chỉ áp dụng cho KPI EDIT; các Task cũ mặc định 0.
+    const extraEditMinutes = editExtraDuration == null || editExtraDuration === "" ? 0 : Number(editExtraDuration);
+    if (!Number.isSafeInteger(extraEditMinutes) || extraEditMinutes < 0) {
+        return NextResponse.json({ error: "Phút nối bài cũ phải là số nguyên không âm" }, { status: 400 });
+    }
+
     const creatorId = currentUser.id;
     const rawLink = linkContent;
 
@@ -256,6 +262,7 @@ export async function POST(req: Request) {
         projectId: projectId || undefined,
         channelId: channelId || undefined,
         duration: duration || undefined,
+        editExtraDuration: extraEditMinutes,
         note: note || undefined,
         keywords: keywords || undefined,
         publishDate: publishDate ? new Date(publishDate) : undefined,

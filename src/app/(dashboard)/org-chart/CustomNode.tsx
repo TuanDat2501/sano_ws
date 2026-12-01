@@ -33,14 +33,13 @@ const getBgColor = (role: string) => {
     return 'bg-slate-100';
 };
 
-// KPI 0 chỉ là giá trị hiển thị ở sơ đồ; không tạo bản ghi trong database.
-// Chỉ Node Kênh và các nhóm khâu bên dưới Kênh mới được sinh mặc định.
-const getDisplayKpiStrings = (details: unknown, fallbackZero: boolean): string[] => {
+// Chỉ hiển thị KPI khi targetDetails có dòng chỉ tiêu được giao.
+// targetCount = 0 là hợp lệ; mảng rỗng thì không hiển thị KPI.
+const getDisplayKpiStrings = (details: unknown): string[] => {
     const rows = Array.isArray(details) ? details : [];
-    const strings = rows
+    return rows
         .filter((td: any) => td && td.targetCount !== null && td.targetCount !== undefined && td.targetCount !== '' && Number.isFinite(Number(td.targetCount)) && Number(td.targetCount) >= 0)
         .map((td: any) => `KPI: ${Number(td.targetCount)} bài ${Number(td.duration) || 0} phút${td.isRework ? ' (sửa)' : ''}`);
-    return strings.length > 0 ? strings : (fallbackZero ? ['KPI: 0 bài'] : []);
 };
 
 export default function CustomNode({ data }: { data: any }) {
@@ -61,7 +60,7 @@ export default function CustomNode({ data }: { data: any }) {
                 </div>
 
                 {data.users.map((u: any, idx: number) => {
-                    const kpiStrings = getDisplayKpiStrings(u.targetDetails, true);
+                    const kpiStrings = getDisplayKpiStrings(u.targetDetails);
 
                     return (
                         <div key={idx} className="mb-2 last:mb-0">
@@ -99,7 +98,7 @@ export default function CustomNode({ data }: { data: any }) {
     const roleName = translateRole(data.role);
     // Chỉ hiển thị KPI từ Node Kênh trở xuống; QLK, Leader, HR và BGĐ không hiện KPI.
     const isChannel = String(data.role || '').trim().toUpperCase() === 'KÊNH';
-    const kpiStrings = isChannel ? getDisplayKpiStrings(data.targetDetails, true) : [];
+    const kpiStrings = isChannel ? getDisplayKpiStrings(data.targetDetails) : [];
 
     return (
         <div className={`relative px-4 py-3 rounded-xl border border-slate-800 shadow-sm w-[220px] md:w-[240px] ${bgColor} font-bold text-center`}>

@@ -260,6 +260,7 @@ model Task {
   animationLink     String?    @db.Text
   publishDate       DateTime?  @db.Date
   duration          Int?
+  editExtraDuration Int       @default(0) // Phút nối thêm bài cũ, chỉ cộng KPI EDIT
   note              String?    @db.Text
 
   creatorId   String
