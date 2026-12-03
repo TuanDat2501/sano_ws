@@ -1,169 +1,195 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getServerSession } from "next-auth";
+import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth";
-import { GET as getKpiApi } from "@/app/api/kpi/route"; 
-
-function getCurrentWeekInfo() {
-    const d = new Date();
-    d.setHours(0,0,0,0);
-    const diffToThursday = d.getDay() === 0 ? -3 : 4 - d.getDay();
-    const thursday = new Date(d);
-    thursday.setDate(d.getDate() + diffToThursday);
-    const targetYear = thursday.getFullYear();
-    const targetMonth = thursday.getMonth() + 1;
-    const firstDayOfMonth = new Date(targetYear, targetMonth - 1, 1);
-    const diffToMonday = firstDayOfMonth.getDay() === 0 ? -6 : 1 - firstDayOfMonth.getDay();
-    const startOfFirstWeek = new Date(targetYear, targetMonth - 1, 1 + diffToMonday);
-    const thursdayOfFirstWeek = new Date(startOfFirstWeek);
-    thursdayOfFirstWeek.setDate(startOfFirstWeek.getDate() + 3);
-    if (thursdayOfFirstWeek.getMonth() !== targetMonth - 1) {
-        startOfFirstWeek.setDate(startOfFirstWeek.getDate() + 7);
-    }
-    const diffTime = d.getTime() - startOfFirstWeek.getTime();
-    const weekNumber = Math.floor(diffTime / (7 * 24 * 60 * 60 * 1000)) + 1;
-    return { year: targetYear, month: targetMonth, week: weekNumber > 0 ? weekNumber : 1 };
-}
 
 export const dynamic = "force-dynamic";
 
-export async function GET(req: Request) {
+export async function GET(request: Request) {
     try {
         const session = await getServerSession(authOptions);
-        if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+        if (!session || !session.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-        const currentInfo = getCurrentWeekInfo();
-        const { searchParams } = new URL(req.url);
+        const currentUser = session.user as any;
         
-        const year = searchParams.get("year") ? parseInt(searchParams.get("year") as string) : currentInfo.year;
-        const month = searchParams.get("month") ? parseInt(searchParams.get("month") as string) : currentInfo.month;
-        const currentWeekNumber = searchParams.get("week") ? parseInt(searchParams.get("week") as string) : currentInfo.week;
+        const hasPermission = currentUser.permissions?.includes("MENU_DAILY_REPORT") || 
+                              ["ADMIN", "BAN_GIAM_DOC"].includes(currentUser.role);
 
-        // 1. GỌI API LẤY KPI CHUẨN (GIỮ NGUYÊN)
-        const kpiUrl = new URL(req.url);
-        kpiUrl.searchParams.set("teamId", "ALL");
-        kpiUrl.searchParams.set("year", year.toString());
-        kpiUrl.searchParams.set("month", month.toString());
-        kpiUrl.searchParams.set("week", currentWeekNumber.toString());
-
-        const kpiReq = new Request(kpiUrl.toString(), { method: "GET", headers: req.headers });
-        let kpiList: any[] = [];
-        try {
-            const kpiRes = await getKpiApi(kpiReq);
-            if (kpiRes.ok) {
-                const kpiData = await kpiRes.json();
-                kpiList = kpiData.kpiList || []; 
-            }
-        } catch (error) {
-            console.error("Lỗi khi gọi nội bộ API KPI:", error);
+        if (!hasPermission) {
+            return NextResponse.json({ error: "Forbidden" }, { status: 403 });
         }
-
-        // 2. LẤY USER & CHANNEL 
-        const users = await prisma.user.findMany({
-            where: { isActive: true },
-            select: {
-                id: true, fullName: true, username: true, role: true, avatarUrl: true, teamId: true,
-                team: { select: { name: true } }, 
+        
+        const { searchParams } = new URL(request.url);
+        const startDateParam = searchParams.get("startDate");
+        const endDateParam = searchParams.get("endDate");
+        
+        const startDate = startDateParam ? new Date(startDateParam) : new Date();
+        startDate.setHours(0, 0, 0, 0);
+        
+        const endDate = endDateParam ? new Date(endDateParam) : new Date();
+        endDate.setHours(23, 59, 59, 999);
+        
+        // 1. Lấy danh sách nhân sự khối Sản xuất
+        const productionUsers = await prisma.user.findMany({
+            where: {
                 isActive: true,
-                channelMemberships: {
-                    where: { channel: { status: { not: "DUNG_HOAT_DONG" } } },
-                    select: { channelId: true, roleOnChannel: true }
-                }
+                team: { department: { name: { contains: "Sản xuất" } } }
+            },
+            select: {
+                id: true,
+                fullName: true,
+                avatarUrl: true,
+                team: { select: { name: true } },
+                role: true
             }
         });
 
-        const allChannels = await prisma.channel.findMany({
-            select: { id: true, name: true, avatarUrl: true }
+        // 2. Lấy toàn bộ Log báo cáo trong dải thời gian
+        const dailyLogs = await prisma.taskLog.findMany({
+            where: {
+                createdAt: { gte: startDate, lte: endDate },
+                action: 'DAILY_REPORT' // 🚀 Chỉ định chính xác 1 action này
+            },
+            include: {
+                task: {
+                    select: {
+                        id: true,
+                        title: true,
+                        linkContent: true,
+                        scriptLink: true,
+                        englishScriptLink: true,
+                        storyboardLink: true,
+                        audioLink: true,
+                        thumbnailLink: true,
+                        videoLink: true,
+                        publishLink: true,
+                        linkProject: true, 
+                        roughProjectLink: true,
+                        animationLink: true,
+                        channel: { select: { name: true } }
+                    }
+                }
+            },
+            orderBy: {
+                createdAt: 'asc'
+            }
         });
 
-        // =========================================================
-        // 🚀 3. LOGIC MỚI: ĐỌC DỮ LIỆU BÀI DƯ THỦ CÔNG TỪ BẢNG MỚI
-        // =========================================================
-        const weeklySurpluses = await prisma.weeklySurplus.findMany({
-            where: { year: year, month: month, weekNumber: currentWeekNumber }
-        });
-
-        const userSurplusDetails: Record<string, Record<number, number>> = {};
-        const userSurplusList: Record<string, any[]> = {};
-        const userRawSurplusData: Record<string, any[]> = {}; // Để load ngược lại Form khi sửa
-
-        weeklySurpluses.forEach(ws => {
-            const userId = ws.userId;
-            const sData: any[] = (ws.surplusData as any[]) || [];
+        // 3. Xử lý và phân cụm dữ liệu theo Từng User -> Từng Ngày
+        const reportData = productionUsers.map(user => {
+            const userLogs = dailyLogs.filter(log => log.userId === user.id);
+            // ĐÃ SỬA: Thêm kpiCount?: number vào định nghĩa kiểu dữ liệu
+            const dailyReports: Record<string, { hasReported: boolean, kpiCount?: number, links: { name: string, url: string, channelName: string, taskId: string }[] }> = {};
+            // Đếm theo dữ liệu TaskLog gốc, không suy luận khâu từ tiêu đề/link.
+            const countedJobsByDay = new Map<string, Set<string>>();
             
-            userRawSurplusData[userId] = sData;
-
-            if (!userSurplusDetails[userId]) userSurplusDetails[userId] = {};
-            if (!userSurplusList[userId]) userSurplusList[userId] = [];
-
-            sData.forEach((item: any) => {
-                const duration = Number(item.duration) || 0;
-                const count = Number(item.count) || 0;
-                const jobCategory = item.jobCategory || "EDITOR";
-                const channelNameInput = (item.channelName || "").trim().toLowerCase();
+            userLogs.forEach(log => {
+                const detail = log.details || "";
                 
-                // Móc kênh tự động từ Text sang UI
-                const matchedChannel = allChannels.find(c => c.name.toLowerCase() === channelNameInput);
-                const channelId = matchedChannel ? matchedChannel.id : null;
-                const channelName = matchedChannel ? matchedChannel.name : (item.channelName || "Kênh chung");
-                const channelAvatar = matchedChannel ? matchedChannel.avatarUrl : null;
+                if (detail.includes("gỡ/xóa")) return;
 
-                userSurplusDetails[userId][duration] = (userSurplusDetails[userId][duration] || 0) + count;
+                const offset = log.createdAt.getTimezoneOffset() * 60000;
+                const localISOTime = new Date(log.createdAt.getTime() - offset).toISOString().split('T')[0];
+                const dateKey = localISOTime;
 
-                // Push số bài dư vào Mảng ảo để thuật toán Vẽ Sơ đồ của Frontend tự đếm
-                for (let i = 0; i < count; i++) {
-                    userSurplusList[userId].push({
-                        id: `surplus_${Math.random()}`,
-                        title: `Bài dư (${jobCategory})`,
-                        duration: duration,
-                        channelId: channelId, 
-                        channelName: channelName,
-                        channelAvatar: channelAvatar,
-                        jobCategory: jobCategory
-                    });
+                if (!dailyReports[dateKey]) {
+                    dailyReports[dateKey] = { hasReported: true, links: [] };
+                }
+
+                const t = log.task;
+                if (!t) return;
+
+                // Mỗi Task + khâu công việc được tính một lần trong ngày.
+                // Các lần cập nhật PRJ và Video của cùng một task EDIT chỉ tính 1.
+                // Một task có cả EDIT và ANIMATION sẽ tính 2 khâu riêng biệt.
+                const category = String(log.jobCategory || "").toUpperCase();
+                if (["CONTENT", "EDIT", "ANIMATION", "PUBLISH"].includes(category)) {
+                    if (!countedJobsByDay.has(dateKey)) countedJobsByDay.set(dateKey, new Set());
+                    countedJobsByDay.get(dateKey)!.add(`${t.id}_${category}`);
+                }
+
+                const channelName = t.channel?.name || "Chưa chọn kênh";
+
+                const isRejectAction = ['REJECT_TASK', 'REJECT_CONTENT', 'REJECT_ANIMATION', 'REJECT_EDIT'].includes(log.action);
+
+                if (log.action === 'DAILY_REPORT' || log.action === 'UPDATE_LINK' || isRejectAction) {
+                    let linkName = "";
+                    let linkUrl:any = "";
+
+                    // Nếu là hành động Reject, luôn lấy toàn bộ link đang có trong task để trưởng nhóm/nhân sự check
+                    if (isRejectAction) {
+                        linkName = `[Làm lại] ${t.title}`;
+                        linkUrl = t.videoLink || t.roughProjectLink || t.animationLink || t.scriptLink || `/tasks?taskId=${t.id}`;
+                    }
+                    // Nếu là Báo cáo bình thường (Logic cũ)
+                    else {
+                        // KIỂM TRA THEO TỪ KHÓA TRONG DETAILS TRƯỚC
+                        if (detail.includes("Text ENG")) { linkName = `[Text ENG] ${t.title}`; linkUrl = t.englishScriptLink; }
+                        else if (detail.includes("Audio")) { linkName = `[Audio] ${t.title}`; linkUrl = t.audioLink; }
+                        else if (detail.includes("Bố Cục")) { linkName = `[Bố cục] ${t.title}`; linkUrl = t.storyboardLink; }
+                        else if (detail.includes("Thumb") || detail.includes("Thumbnail")) { linkName = `[Thumb] ${t.title}`; linkUrl = t.thumbnailLink; }
+                        else if (detail.includes("PRJ Thô")) { linkName = `[PRJ Thô] ${t.title}`; linkUrl = t.roughProjectLink; }
+                        else if (detail.includes("Dựng Chính") || detail.includes("Project")) { linkName = `[PRJ Chính] ${t.title}`; linkUrl = t.linkProject; }
+                        else if (detail.includes("Chuyển Động")) { linkName = `[Chuyển động] ${t.title}`; linkUrl = t.animationLink; }
+                        else if (detail.includes("Video Render")) { linkName = `[Video] ${t.title}`; linkUrl = t.videoLink; }
+                        else if (detail.includes("Đã Đăng")) { linkName = `[Đã đăng] ${t.title}`; linkUrl = t.publishLink; }
+                        else if (detail.includes("Kịch Bản")) { linkName = `[Kịch bản] ${t.title}`; linkUrl = t.scriptLink; }
+                        
+                        // NẾU KHÔNG CÓ TỪ KHÓA NÀO, LẤY THEO TRƯỜNG JOBCATEGORY ĐỂ LÀM MỐC
+                        else if (log.jobCategory === 'CONTENT') { linkName = `[Kịch bản] ${t.title}`; linkUrl = t.scriptLink || t.storyboardLink || t.videoLink; }
+                        else if (log.jobCategory === 'EDIT') { linkName = `[Video] ${t.title}`; linkUrl = t.videoLink || t.roughProjectLink || t.audioLink; }
+                        else if (log.jobCategory === 'ANIMATION') { linkName = `[Chuyển động] ${t.title}`; linkUrl = t.animationLink || t.videoLink; }
+                        else if (log.jobCategory === 'PUBLISH') { linkName = `[Đã đăng] ${t.title}`; linkUrl = t.publishLink || t.thumbnailLink; }
+                        
+                        // CÁC TRƯỜNG HỢP CÒN LẠI
+                        else if (detail.includes("trạng thái") || detail.includes("ghi chú")) { linkName = `[Ghi chú] ${t.title}`; linkUrl = `/tasks?taskId=${t.id}`; }
+                        else if (detail.includes("Nguồn")) { linkName = `[Nguồn] ${t.title}`; linkUrl = t.linkContent; }
+                        else { linkName = `[Cập nhật] ${t.title}`; linkUrl = `/tasks?taskId=${t.id}`; } 
+                    }
+
+                    if (!linkUrl || linkUrl.trim() === "") {
+                        linkUrl = `/tasks?taskId=${t.id}`;
+                    }
+
+                    dailyReports[dateKey].links.push({ name: linkName, url: linkUrl, channelName, taskId: t.id });
+                } else {
+                    let linkName = "";
+                    let linkUrl:any = "";
+                    
+                    if (log.action === 'SUBMIT_SCRIPT') { linkName = `[Kịch bản] ${t.title}`; linkUrl = t.scriptLink; }
+                    else if (log.action === 'SUBMIT_VIDEO') { linkName = `[Video] ${t.title}`; linkUrl = t.videoLink; }
+                    else if (log.action === 'PUBLISH_VIDEO') { linkName = `[Đã đăng] ${t.title}`; linkUrl = t.publishLink; }
+
+                    if (linkName) {
+                        if (!linkUrl || linkUrl.trim() === "") linkUrl = `/tasks?taskId=${t.id}`;
+                        dailyReports[dateKey].links.push({ name: linkName, url: linkUrl, channelName, taskId: t.id });
+                    }
                 }
             });
-        });
 
-        // 4. MAP DATA TRẢ VỀ FRONTEND
-        const formattedUsers = users.map(user => {
-            const userKpi = kpiList.find(k => k.userId === user.id);
-            const sData = userSurplusDetails[user.id] || {};
-            const surplusDetails = Object.entries(sData)
-                .map(([dur, count]) => ({ duration: Number(dur), count: count as number }))
-                .sort((a, b) => b.duration - a.duration); 
+            Object.keys(dailyReports).forEach(dateKey => {
+                // Vẫn lọc trùng link để trả về chi tiết khi click vào xem
+                const uniqueLinks = Array.from(new Set(dailyReports[dateKey].links.map(l => JSON.stringify(l)))).map(l => JSON.parse(l));
+                dailyReports[dateKey].links = uniqueLinks;
+
+                // Số KPI dựa vào (taskId, jobCategory) của log, không dựa vào link.name.
+                dailyReports[dateKey].kpiCount = countedJobsByDay.get(dateKey)?.size ?? 0;
+            });
 
             return {
                 id: user.id,
                 fullName: user.fullName,
-                username: user.username,
                 role: user.role,
+                teamName: user.team?.name || "N/A",
                 avatarUrl: user.avatarUrl,
-                teamId: user.teamId,
-                teamName: user.team?.name || null,
-                isActive: user.isActive,
-                channelMemberships: user.channelMemberships,
-                surplusDetails: surplusDetails, 
-                surplusTaskList: userSurplusList[user.id] || [], 
-                rawSurplusData: userRawSurplusData[user.id] || [], // Truyền Data thật sang Drawer
-                currentWeekStats: {
-                    target: userKpi?.targetValue || 0,
-                    actual: userKpi?.actualValue || 0,
-                    targetDetails: userKpi?.targetDetails || []
-                }
+                dailyReports: dailyReports
             };
         });
 
-        formattedUsers.sort((a, b) => {
-            if (a.role === 'LEADER' && b.role !== 'LEADER') return -1;
-            if (a.role !== 'LEADER' && b.role === 'LEADER') return 1;
-            return 0;
-        });
-
-        return NextResponse.json(formattedUsers);
+        return NextResponse.json(reportData, { status: 200 });
 
     } catch (error) {
-        console.error("LỖI API ORG-CHART:", error);
-        return NextResponse.json({ error: "Lỗi Server" }, { status: 500 });
+        console.error(">>> [DAILY REPORT ERROR]:", error);
+        return NextResponse.json({ error: "Server Error" }, { status: 500 });
     }
 }
