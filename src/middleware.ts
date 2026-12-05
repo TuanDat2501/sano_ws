@@ -1,71 +1,114 @@
 import { withAuth } from "next-auth/middleware";
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse, userAgent } from "next/server";
 
-// =======================================================
-// 🚀 TỪ ĐIỂN MAPPING: ĐƯỜNG DẪN -> MÃ MODULE
-// Dùng ID giống hệt file src/app/permissions/page.tsx
-// =======================================================
+// Giữ nguyên mã quyền của hệ thống Sano WS.
 const routePermissions: Record<string, string> = {
-    "/": "MENU_DASHBOARD",            // Trang Tổng quan
-    "/tasks": "MENU_TASKS",           // Bảng công việc
-    "/kpi": "MENU_KPI",               // Xem Đánh giá KPI
-    "/requests": "MENU_REQUESTS",     // Xem Đơn từ & Đề xuất
-    "/teams": "MENU_TEAMS",           // Quản lý Đội ngũ
-    "/users": "MENU_USERS",           // Quản lý Nhân sự
-    "/org-chart": "MENU_ORG_CHART",   // Sơ đồ tổ chức
-    "/daily-report": "MENU_DAILY_REPORT", // Báo cáo Hằng ngày
-    "/analytics": "MENU_ANALYTICS",   // Báo cáo Chiến lược
+    "/": "MENU_DASHBOARD",
+    "/tasks": "MENU_TASKS",
+    "/kpi": "MENU_KPI",
+    "/requests": "MENU_REQUESTS",
+    "/teams": "MENU_TEAMS",
+    "/users": "MENU_USERS",
+    "/org-chart": "MENU_ORG_CHART",
+    "/daily-report": "MENU_DAILY_REPORT",
+    "/analytics": "MENU_ANALYTICS",
     "/projects": "MENU_PROJECTS",
-    // Các tính năng thao tác lẻ (ACTION_) thì kiểm tra ở tầng API hoặc Nút bấm trên giao diện, không kiểm tra ở Middleware chặn Route.
+
+    // Mobile dùng chung phân quyền với module PC.
+    "/mobile/tasks": "MENU_TASKS",
+    "/mobile/requests": "MENU_REQUESTS",
+    "/mobile/kpi": "MENU_KPI",
+};
+
+const mobileRouteMap: Record<string, string> = {
+    "/tasks": "/mobile/tasks",
+    "/requests": "/mobile/requests",
+    "/kpi": "/mobile/kpi",
+};
+
+// Khớp chính xác segment: /tasks và /tasks/123, không khớp /tasks-other.
+const isRouteOrChild = (pathname: string, route: string) =>
+    pathname === route || pathname.startsWith(`${route}/`);
+
+const redirectKeepingQuery = (req: NextRequest, pathname: string) => {
+    const url = req.nextUrl.clone();
+    url.pathname = pathname;
+    return NextResponse.redirect(url);
 };
 
 export default withAuth(
     function middleware(req) {
         const { pathname } = req.nextUrl;
         const token = req.nextauth.token;
-        const userPermissions = (token?.permissions as string[]) || [];
+        const userPermissions = Array.isArray(token?.permissions)
+            ? (token.permissions as string[])
+            : [];
 
-        // =======================================================
-        // 🛡️ BẢO VỆ TUYỆT ĐỐI TRANG QUẢN LÝ PHÂN QUYỀN & CÀI ĐẶT
-        // Các trang này không nằm trong từ điển động, nó ĐỘC QUYỀN cho ADMIN
-        // =======================================================
-        if (pathname.startsWith("/permissions") || pathname.startsWith("/settings")) {
+        // Giữ nguyên: chỉ ADMIN được vào phân quyền và cài đặt.
+        if (isRouteOrChild(pathname, "/permissions") || isRouteOrChild(pathname, "/settings")) {
             if (token?.role !== "ADMIN") {
-                return NextResponse.redirect(new URL("/", req.url));
+                return redirectKeepingQuery(req, "/");
             }
         }
 
-        // =======================================================
-        // 🛡️ THUẬT TOÁN QUÉT QUYỀN ĐỘNG THEO TỪ ĐIỂN
-        // =======================================================
-        
-        const matchedRoute = Object.keys(routePermissions).find(route => {
-            if (route === "/") return pathname === "/";
-            return pathname.startsWith(route);
-        });
+        // Mobile được nhận diện theo User-Agent; tablet mặc định dùng giao diện PC.
+        const isMobile = userAgent(req).device.type === "mobile";
+
+        // Không buộc MENU_DASHBOARD cho trang landing mobile:
+        // nhân sự có quyền Task/KPI/Đơn từ vẫn vào được /mobile.
+        if (isMobile && pathname === "/") {
+            return redirectKeepingQuery(req, "/mobile");
+        }
+
+        // Fallback cho đăng nhập cũ, bookmark hoặc chuyển hướng sau đăng nhập.
+        // /dashboard không phải route gốc (dashboard nằm ở / trên một số dự án).
+        if (isMobile && (pathname === "/dashboard" || pathname === "/dashboard/")) {
+            return redirectKeepingQuery(req, "/mobile");
+        }
+
+        // Đổi link PC -> mobile mà vẫn giữ path con và query string.
+        // VD /tasks/123?tab=edit -> /mobile/tasks/123?tab=edit
+        if (isMobile && !isRouteOrChild(pathname, "/mobile")) {
+            for (const [desktopRoot, mobileRoot] of Object.entries(mobileRouteMap)) {
+                if (isRouteOrChild(pathname, desktopRoot)) {
+                    const suffix = pathname.slice(desktopRoot.length);
+                    return redirectKeepingQuery(req, mobileRoot + suffix);
+                }
+            }
+        }
+
+        // Ngăn các route /mobile lạ đi qua mà không có kiểm tra quyền.
+        if (isRouteOrChild(pathname, "/mobile")) {
+            if (pathname === "/mobile" || pathname === "/mobile/") {
+                return NextResponse.next();
+            }
+            const allowedMobileModule = ["/mobile/tasks", "/mobile/requests", "/mobile/kpi"]
+                .find(root => isRouteOrChild(pathname, root));
+            if (!allowedMobileModule) {
+                return redirectKeepingQuery(req, "/mobile");
+            }
+        }
+
+        // Kiểm tra quyền sau điều hướng: route mobile và PC dùng chung MENU_*.
+        const matchedRoute = Object.keys(routePermissions)
+            .filter(route => route === "/" ? pathname === "/" : isRouteOrChild(pathname, route))
+            .sort((a, b) => b.length - a.length)[0];
 
         if (matchedRoute) {
             const requiredModuleId = routePermissions[matchedRoute];
-            
             if (!userPermissions.includes(requiredModuleId)) {
                 if (pathname === "/") {
-                     return NextResponse.redirect(new URL("/login", req.url));
+                    return redirectKeepingQuery(req, "/login");
                 }
-                
-                return NextResponse.redirect(new URL("/unauthorized", req.url));
+                return redirectKeepingQuery(req, "/unauthorized");
             }
         }
 
-        // Hợp lệ -> Đi tiếp
         return NextResponse.next();
     },
     {
-        callbacks: {
-            authorized: ({ token }) => !!token,
-        },
-        pages: {
-            signIn: "/login",
-        },
+        callbacks: { authorized: ({ token }) => !!token },
+        pages: { signIn: "/login" },
     }
 );
 

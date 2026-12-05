@@ -2,7 +2,28 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth/next";
 import { prisma } from "@/lib/prisma";
 import { authOptions } from "@/lib/auth";
-import { getContinuousWeekRange, getCurrentWeekNumber } from "@/lib/utils";
+
+// Dong bo khoang ngay KPI voi /api/kpi (tuan cat theo bien thang, UTC+7).
+function getWeekDateRangeByMonth(year: number, month: number, weekNumber: number) {
+    const totalDays = new Date(year, month, 0, 12, 0, 0).getDate();
+    const firstDayOfMonth = new Date(year, month - 1, 1, 12, 0, 0);
+    const startDayOfWeek = firstDayOfMonth.getDay();
+    const isFirstDaySunday = startDayOfWeek === 0;
+
+    let startDay = isFirstDaySunday ? 2 : 1;
+    let endDay = isFirstDaySunday ? 8 : 1 + (7 - startDayOfWeek);
+    if (weekNumber > 1) {
+        const firstWeekEnd = isFirstDaySunday ? 8 : 1 + (7 - startDayOfWeek);
+        startDay = firstWeekEnd + (weekNumber - 2) * 7 + 1;
+        endDay = startDay + 6;
+    }
+    endDay = Math.min(endDay, totalDays);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return {
+        start: new Date(`${year}-${pad(month)}-${pad(startDay)}T00:00:00+07:00`),
+        end: new Date(`${year}-${pad(month)}-${pad(endDay)}T23:59:59.999+07:00`)
+    };
+}
 
 export const dynamic = "force-dynamic";
 
@@ -57,17 +78,16 @@ export async function GET(req: Request) {
             currentWeekNum = 2 + Math.floor((date - firstWeekEnd - 1) / 7);
         }
 
-        // 3. TÌM NGÀY THỨ 2 CỦA TUẦN HIỆN TẠI (ĐỂ LỌC KPI LOGS)
-        const startOfWeek = new Date(vietnamTime);
-        const currentDay = startOfWeek.getDay();
-        const diffToMonday = currentDay === 0 ? -6 : 1 - currentDay;
-        startOfWeek.setDate(startOfWeek.getDate() + diffToMonday);
-        startOfWeek.setHours(0, 0, 0, 0);
+        // 3. DÙNG ĐÚNG KHOẢNG TUẦN CỦA /api/kpi, KHÔNG LẤY THỨ HAI CỦA TUẦN LIÊN TỤC.
+        const { start: startOfWeek, end: endOfWeek } = getWeekDateRangeByMonth(year, month, currentWeekNum);
 
         // Lùi 7 ngày chuẩn theo giờ Việt Nam
         const sevenDaysAgo = new Date(vietnamTime);
         sevenDaysAgo.setDate(vietnamTime.getDate() - 7);
         sevenDaysAgo.setHours(0, 0, 0, 0);
+
+        // Load du log cho ca KPI tuan va bieu do 7 ngay.
+        const logsFromDate = new Date(Math.min(startOfWeek.getTime(), sevenDaysAgo.getTime()));
 
         // 4. GENERATE CHART KHÔNG BỊ LỆCH NGÀY
         const generateEmpty7DaysChart = () => {
@@ -171,7 +191,12 @@ export async function GET(req: Request) {
                     const jobCategory = uniqueKey.split('_').pop() || 'CONTENT';
                     const channelId = task.channel?.id;
                     const isReworkTask = Boolean(task.isRework);
-                    const actualTaskDuration = Number(task.duration) || 0;
+                    // EDIT: cong phut noi bai cu, van chi tinh 1 bai cho moi task/khau.
+                    const baseTaskDuration = Math.max(0, Number(task.duration) || 0);
+                    const extraEditDuration = jobCategory === 'EDIT'
+                        ? Math.max(0, Number(task.editExtraDuration) || 0)
+                        : 0;
+                    const actualTaskDuration = baseTaskDuration + extraEditDuration;
 
                     const findSmartTarget = (isChannelSpecific: boolean) => {
                         const baseFilter = (t: any) => {
@@ -239,7 +264,7 @@ export async function GET(req: Request) {
                 prisma.task.count({ where: { ...taskFilter, isClosed: false, status: "DONE" } }),
                 prisma.taskLog.findMany({
                     where: {
-                        createdAt: { gte: sevenDaysAgo },
+                        createdAt: { gte: logsFromDate },
                         ...userCondition
                     },
                     orderBy: { createdAt: 'desc' },
@@ -248,7 +273,7 @@ export async function GET(req: Request) {
                         user: { select: { fullName: true } },
                         task: {
                             select: {
-                                id: true, title: true, duration: true, channelId: true, isRework: true, isReject: true,
+                                id: true, title: true, duration: true, editExtraDuration: true, channelId: true, isRework: true, isReject: true,
                                 channel: { select: { id: true } }
                             }
                         }
@@ -269,14 +294,15 @@ export async function GET(req: Request) {
 
             const validLogs7Days: any[] = [];
             managerLogs7DaysRaw.forEach((log: any) => {
+                if (new Date(log.createdAt) < sevenDaysAgo) return;
                 const actionStr = String(log.action || "").toUpperCase();
                 if (actionStr === "DAILY_REPORT") {
                     validLogs7Days.push(log);
                 }
             });
 
-            const logsThisWeek = validLogs7Days.filter(log => new Date(log.createdAt) >= startOfWeek);
-            const rawLogsThisWeek = managerLogs7DaysRaw.filter((log: any) => new Date(log.createdAt) >= startOfWeek);
+            const logsThisWeek = validLogs7Days.filter(log => new Date(log.createdAt) >= startOfWeek && new Date(log.createdAt) <= endOfWeek);
+            const rawLogsThisWeek = managerLogs7DaysRaw.filter((log: any) => new Date(log.createdAt) >= startOfWeek && new Date(log.createdAt) <= endOfWeek);
 
             let sumPercent = 0;
             let validKpiUsers = 0;
@@ -356,14 +382,14 @@ export async function GET(req: Request) {
                 prisma.taskLog.findMany({
                     where: {
                         userId: userId,
-                        createdAt: { gte: sevenDaysAgo }
+                        createdAt: { gte: logsFromDate }
                     },
                     orderBy: { createdAt: 'desc' },
                     select: {
                         id: true, action: true, details: true, jobCategory: true, createdAt: true, taskId: true, userId: true,
                         task: {
                             select: {
-                                id: true, title: true, duration: true, channelId: true, isRework: true, isReject: true,
+                                id: true, title: true, duration: true, editExtraDuration: true, channelId: true, isRework: true, isReject: true,
                                 channel: { select: { id: true } }
                             }
                         }
@@ -381,13 +407,14 @@ export async function GET(req: Request) {
 
             const validLogs7Days: any[] = [];
             myLogs7DaysRaw.forEach(log => {
+                if (new Date(log.createdAt) < sevenDaysAgo) return;
                 const actionStr = String(log.action || "").toUpperCase();
                 if (actionStr === "DAILY_REPORT") {
                     validLogs7Days.push(log);
                 }
             });
 
-            const rawLogsThisWeek = myLogs7DaysRaw.filter(log => new Date(log.createdAt) >= startOfWeek);
+            const rawLogsThisWeek = myLogs7DaysRaw.filter(log => new Date(log.createdAt) >= startOfWeek && new Date(log.createdAt) <= endOfWeek);
             const kpiRes = calculateKpiForUser(rawLogsThisWeek, myKpiThisWeek?.targetValue || 0, myKpiThisWeek?.targetDetails);
 
             const uniqueTasksAllTime = new Set();

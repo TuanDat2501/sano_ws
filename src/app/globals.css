@@ -63,3 +63,39 @@ input[type="number"]::-webkit-outer-spin-button {
 input[type="number"] {
   -moz-appearance: textfield; /* Dành cho Firefox */
 }
+
+input[type="text"] {
+  /* 1. Standard Text & Background Color */
+  color: #111111;
+  background-color: #ffffff;
+  
+  /* 2. Remove default iOS inner shadow & native styling */
+  -webkit-appearance: none;
+  appearance: none;
+
+  /* 3. Cursor (Caret) Color */
+  caret-color: #007aff;
+}
+
+/* 4. Placeholder Text Color */
+input[type="text"]::placeholder {
+  color: #8e8e93;
+  opacity: 1; /* iOS Safari reduces placeholder opacity by default */
+}
+
+/* 5. Disabled Input Text Color (Critical for iOS) */
+input[type="text"]:disabled {
+  color: #8e8e93;
+  /* iOS overrides 'color' on disabled inputs unless you also set this: */
+  -webkit-text-fill-color: #8e8e93;
+  opacity: 1; /* Prevents iOS from fading the entire input */
+}
+
+/* 6. iOS Autofill Background & Text Color */
+input[type="text"]:-webkit-autofill,
+input[type="text"]:-webkit-autofill:focus {
+  -webkit-text-fill-color: #111111;
+  /* Overrides the default yellow/blue autofill background */
+  -webkit-box-shadow: 0 0 0px 1000px #ffffff inset;
+  transition: background-color 5000s ease-in-out 0s;
+}

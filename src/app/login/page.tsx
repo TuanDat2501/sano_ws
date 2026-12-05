@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import { signIn } from "next-auth/react";
-import { useRouter } from "next/navigation";
 import { Lock, User, Eye, EyeOff, Loader2, Zap } from "lucide-react";
 
 export default function LoginPage() {
@@ -11,12 +10,9 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const router = useRouter();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    console.log(">>> Đã bấm nút đăng nhập!");
-    console.log("Dữ liệu gửi đi:", { username, password });
     
     setLoading(true);
     setError("");
@@ -27,17 +23,21 @@ export default function LoginPage() {
         password,
         redirect: false,
       });
-      console.log(">>> Kết quả từ NextAuth:", res);
 
-      if (res?.error) {
+      if (!res?.ok || res?.error) {
         setError("Tài khoản hoặc mật khẩu không chính xác!");
         setLoading(false);
       } else {
-        console.log(">>> Đăng nhập thành công, đang chuyển hướng...");
-        window.location.href = "/dashboard";
+        // PC/Tablet giữ dashboard; điện thoại chuyển tới giao diện Mobile.
+        // Middleware cũng có fallback để xử lý link /dashboard được mở trực tiếp.
+        const isMobile = /Android.*Mobile|iPhone|iPod|Windows Phone|webOS|BlackBerry|Opera Mini|IEMobile/i.test(
+          navigator.userAgent
+        );
+        window.location.replace(isMobile ? "/mobile" : "/dashboard");
       }
     } catch (err) {
-      console.error(">>> Lỗi khi gọi hàm signIn:", err);
+      console.error("Đăng nhập thất bại:", err);
+      setError("Không thể kết nối máy chủ. Vui lòng thử lại!");
       setLoading(false);
     }
   };
