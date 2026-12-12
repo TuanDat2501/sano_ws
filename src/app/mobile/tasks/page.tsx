@@ -254,24 +254,6 @@ function LinkEditor({ task, field, userId, userName, onUpdated }: {
         </div>
       )}
 
-      {canCreateTask && (
-        <CreateTaskModal
-          isOpen={isCreateOpen && !teamsLoading}
-          onClose={() => { if (!isCreating) setIsCreateOpen(false); }}
-          teams={createTeams}
-          initialData={undefined}
-          onSubmit={createTask}
-          isSubmitting={isCreating}
-          errors={createError ? { submit: createError } : {}}
-        />
-      )}
-      {isCreateOpen && teamsLoading && (
-        <div className="fixed inset-0 z-[99999] flex items-center justify-center bg-slate-900/40" role="status">
-          <div className="flex items-center gap-2 rounded-xl bg-white px-4 py-3 text-sm font-semibold text-slate-700 shadow-xl">
-            <Loader2 size={18} className="animate-spin text-blue-600"/> Đang tải dữ liệu tạo Task...
-          </div>
-        </div>
-      )}
     </div>
   );
 }
@@ -510,7 +492,7 @@ export default function MobileTasksPage() {
                   <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
                     <div className="mb-2 flex flex-wrap gap-2"><span className={`rounded-full px-2.5 py-1 text-[10px] font-bold ring-1 ${statusClass(detail)}`}>{detail.isReject ? "Yêu cầu sửa" : getStatusLabel(detail)}</span>{detail.isRework && <span className="rounded-full bg-orange-50 px-2.5 py-1 text-[10px] font-bold text-orange-700">Bài sửa</span>}</div>
                     <h2 className="break-words text-xl font-black leading-snug text-slate-900">{detail.title || "Task chưa đặt tên"}</h2>
-                    <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500"><span className="inline-flex items-center gap-1"><Tv2 size={13}/>{detail.channel?.name || "Chưa gắn kênh"}</span><span className="inline-flex items-center gap-1"><Clock3 size={13}/>{Number(detail.duration) || 0} phút{Number(detail.editExtraDuration) > 0 ? ` + ${detail.editExtraDuration} nối (EDIT)` : ""}</span></p>
+                    <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500"><span className="inline-flex items-center gap-1"><Tv2 size={13}/>{detail.channel?.name || "Chưa gắn kênh"}</span><span className="inline-flex items-center gap-1"><Clock3 size={13}/>{Number(detail.duration) || 0} phút{Number(detail.editExtraDuration) > 0 ? ` + ${detail.editExtraDuration} nối (EDIT/PUBLISH)` : ""}</span></p>
                     {detail.isClosed && <p className="mt-3 rounded-lg bg-amber-50 p-2 text-xs text-amber-800">Task đã nghiệm thu: giao diện Mobile chỉ cho xem link.</p>}
                   </div>
                   <div className="rounded-2xl border border-blue-100 bg-blue-50/70 px-3 py-2.5 text-xs leading-relaxed text-blue-900">
@@ -531,6 +513,24 @@ export default function MobileTasksPage() {
                 </>
               )}
             </div>
+          </div>
+        </div>
+      )}
+      {canCreateTask && (
+        <CreateTaskModal
+          isOpen={isCreateOpen && !teamsLoading}
+          onClose={() => { if (!isCreating) setIsCreateOpen(false); }}
+          teams={createTeams}
+          initialData={undefined}
+          onSubmit={createTask}
+          isSubmitting={isCreating}
+          errors={createError ? { submit: createError } : {}}
+        />
+      )}
+      {isCreateOpen && teamsLoading && (
+        <div className="fixed inset-0 z-[99999] flex items-center justify-center bg-slate-900/40" role="status">
+          <div className="flex items-center gap-2 rounded-xl bg-white px-4 py-3 text-sm font-semibold text-slate-700 shadow-xl">
+            <Loader2 size={18} className="animate-spin text-blue-600"/> Đang tải dữ liệu tạo Task...
           </div>
         </div>
       )}
