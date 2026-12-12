@@ -2,10 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSession } from "next-auth/react";
+import CreateTaskModal from "@/app/component/CreateTaskModal";
 import {
   AlertCircle, ArrowLeft, Check, ChevronLeft, ChevronRight,
   ClipboardList, Clock3, ExternalLink, FileText, Film, Filter,
-  Loader2, RefreshCw, Search, Send, ShieldAlert, Sparkles, Tv2, X,
+  Loader2, Plus, RefreshCw, Search, Send, ShieldAlert, Sparkles, Tv2, X,
 } from "lucide-react";
 
 type Task = {
@@ -252,13 +253,38 @@ function LinkEditor({ task, field, userId, userName, onUpdated }: {
           </div>
         </div>
       )}
+
+      {canCreateTask && (
+        <CreateTaskModal
+          isOpen={isCreateOpen && !teamsLoading}
+          onClose={() => { if (!isCreating) setIsCreateOpen(false); }}
+          teams={createTeams}
+          initialData={undefined}
+          onSubmit={createTask}
+          isSubmitting={isCreating}
+          errors={createError ? { submit: createError } : {}}
+        />
+      )}
+      {isCreateOpen && teamsLoading && (
+        <div className="fixed inset-0 z-[99999] flex items-center justify-center bg-slate-900/40" role="status">
+          <div className="flex items-center gap-2 rounded-xl bg-white px-4 py-3 text-sm font-semibold text-slate-700 shadow-xl">
+            <Loader2 size={18} className="animate-spin text-blue-600"/> Đang tải dữ liệu tạo Task...
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
 export default function MobileTasksPage() {
   const { data: session } = useSession();
-  const currentUser = session?.user as { id?: string; fullName?: string; name?: string } | undefined;
+  const currentUser = session?.user as { id?: string; fullName?: string; name?: string; role?: string } | undefined;
+  const canCreateTask = ["ADMIN", "BAN_GIAM_DOC", "LEADER"].includes(currentUser?.role || "");
+  const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const [isCreating, setIsCreating] = useState(false);
+  const [createError, setCreateError] = useState("");
+  const [createTeams, setCreateTeams] = useState<any[]>([]);
+  const [teamsLoading, setTeamsLoading] = useState(false);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -336,6 +362,48 @@ export default function MobileTasksPage() {
     if (id) void openTask(id);
   }, [openTask]);
 
+  // Tận dụng chính CreateTaskModal trên PC để payload và logic phân công đồng nhất.
+  useEffect(() => {
+    if (!isCreateOpen || !canCreateTask) return;
+    let alive = true;
+    setTeamsLoading(true);
+    setCreateError("");
+    fetch("/api/teams", { cache: "no-store" })
+      .then(async res => {
+        const json = await res.json();
+        if (!res.ok) throw new Error(json?.error || "Không tải được danh sách Team.");
+        return json;
+      })
+      .then(json => { if (alive) setCreateTeams(Array.isArray(json) ? json : (Array.isArray(json?.teams) ? json.teams : [])); })
+      .catch(err => { if (alive) setCreateError(err instanceof Error ? err.message : "Lỗi tải Team."); })
+      .finally(() => { if (alive) setTeamsLoading(false); });
+    return () => { alive = false; };
+  }, [isCreateOpen, canCreateTask]);
+
+  const createTask = async (payload: any) => {
+    if (!canCreateTask || isCreating) return;
+    setIsCreating(true);
+    setCreateError("");
+    try {
+      const res = await fetch("/api/tasks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json?.error || "Không thể tạo Task.");
+      setIsCreateOpen(false);
+      setQuery("");
+      setDebouncedQuery("");
+      setPage(1);
+      await loadTasks();
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : "Không thể kết nối máy chủ.");
+    } finally {
+      setIsCreating(false);
+    }
+  };
+
   const visibleTasks = useMemo(() =>
     tasks.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE),
     [tasks, page]);
@@ -348,11 +416,26 @@ export default function MobileTasksPage() {
           <h1 className="mt-1 text-2xl font-black tracking-tight text-slate-900">Công việc của tôi</h1>
           <p className="mt-1 text-xs text-slate-500">Xem Task và cập nhật link sản phẩm</p>
         </div>
-        <button type="button" onClick={() => void loadTasks()} aria-label="Làm mới Task" disabled={loading}
-          className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 shadow-sm disabled:opacity-50">
-          <RefreshCw size={18} className={loading ? "animate-spin" : ""}/>
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          {canCreateTask && (
+            <button type="button" onClick={() => setIsCreateOpen(true)}
+              className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3 text-xs font-extrabold text-white shadow-sm active:scale-[0.98]"
+              aria-label="Tạo Task mới">
+              <Plus size={17}/> Tạo Task
+            </button>
+          )}
+          <button type="button" onClick={() => void loadTasks()} aria-label="Làm mới Task" disabled={loading}
+            className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 shadow-sm disabled:opacity-50">
+            <RefreshCw size={18} className={loading ? "animate-spin" : ""}/>
+          </button>
+        </div>
       </div>
+
+      {createError && (
+        <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
+          {createError}
+        </div>
+      )}
 
       <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
         <div className="relative">

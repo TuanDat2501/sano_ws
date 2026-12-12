@@ -381,7 +381,7 @@ export default function CreateTaskModal({ isOpen, onClose, teams, initialData, o
 
                   <div>
                     <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Tiêu đề / Ý tưởng <span className="text-red-500">*</span></label>
-                    <textarea required autoFocus rows={2} className="w-full mt-1 bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition-all font-bold focus:border-blue-500 focus:bg-white resize-none" placeholder="Nhập tiêu đề video..." value={newTask.title} onChange={(e) => setNewTask({ ...newTask, title: e.target.value })} />
+                    <textarea required rows={2} className="w-full mt-1 bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition-all font-bold focus:border-blue-500 focus:bg-white resize-none" placeholder="Nhập tiêu đề video..." value={newTask.title} onChange={(e) => setNewTask({ ...newTask, title: e.target.value })} />
                   </div>
                   <div>
                     <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1 flex items-center gap-1.5"><Key size={12} /> Từ khóa (Key)</label>
@@ -395,7 +395,7 @@ export default function CreateTaskModal({ isOpen, onClose, teams, initialData, o
                     <div>
                       <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1 flex items-center gap-1.5"><Clock size={12} /> Phút <span className="text-red-500">*</span></label>
                       <input required type="number" min="1" className="w-full mt-1 bg-indigo-50 border border-indigo-100 rounded-xl p-2.5 text-sm text-indigo-900 placeholder:text-indigo-400 outline-none font-black focus:border-indigo-500 focus:bg-white" placeholder="Thời lượng..." value={newTask.duration} onChange={(e) => setNewTask({ ...newTask, duration: e.target.value })} />
-                      <label className="text-[10px] font-black text-indigo-700 uppercase tracking-widest ml-1 mt-3 block">+ Phút nối bài cũ cho Editor (không bắt buộc)</label>
+                      <label className="text-[10px] font-black text-indigo-700 uppercase tracking-widest ml-1 mt-3 block">+ Phút nối bài cũ cho Editor & Quản lý kênh (không bắt buộc)</label>
                       <input type="number" min="0" step="1" className="w-full mt-1 bg-amber-50 border border-amber-200 rounded-xl p-2.5 text-sm text-amber-900 placeholder:text-amber-400 outline-none font-black focus:border-amber-500 focus:bg-white" placeholder="VD: 60 (để trống = 0)" value={newTask.editExtraDuration} onChange={(e) => setNewTask({ ...newTask, editExtraDuration: e.target.value })} />
                       {/* <p className="text-[11px] text-slate-500 mt-1">Chỉ cộng thêm phút KPI cho khâu EDIT. Ví dụ 120 + 60 = 180 phút, vẫn 1 bài.</p> */}
                     </div>
@@ -511,7 +511,12 @@ export default function CreateTaskModal({ isOpen, onClose, teams, initialData, o
               </div>
             </div>
 
-            <div className="shrink-0 pt-4 flex gap-3 border-t border-slate-100 mt-2">
+            {errors?.submit && (
+              <p role="alert" className="mt-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
+                {errors.submit}
+              </p>
+            )}
+            <div className="shrink-0 pt-4 flex gap-2 sm:gap-3 border-t border-slate-100 mt-2 pb-[env(safe-area-inset-bottom)]">
               <button type="button" onClick={onClose} className="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-600 font-black py-3 rounded-xl transition-all active:scale-95 text-sm">Hủy bỏ</button>
               <button type="submit" disabled={isSubmitting || isLoadingProjects || isLoadingChannels || isLoadingUsers} className="flex-[2] bg-blue-600 hover:bg-blue-700 text-white font-black py-3 rounded-xl transition-all shadow-lg shadow-blue-600/20 flex justify-center gap-2 active:scale-95 text-sm disabled:opacity-70 disabled:cursor-not-allowed">
                 {isSubmitting ? <Loader2 className="animate-spin" size={18} /> : (initialData ? "Lưu Thay Đổi 💾" : "Giao việc ngay 🚀")}
