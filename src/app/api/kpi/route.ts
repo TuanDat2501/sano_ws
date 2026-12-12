@@ -8,8 +8,8 @@ function getWeekDateRangeByMonth(year: number, month: number, weekNumber: number
     // Dùng giờ trưa (12:00:00) để lấy đúng số ngày, tránh lệch múi giờ
     const totalDays = new Date(year, month, 0, 12, 0, 0).getDate();
     const firstDayOfMonth = new Date(year, month - 1, 1, 12, 0, 0);
-    const startDayOfWeek = firstDayOfMonth.getDay(); 
-    
+    const startDayOfWeek = firstDayOfMonth.getDay();
+
     const isFirstDaySunday = startDayOfWeek === 0;
 
     // Nếu mùng 1 là Chủ Nhật -> Tuần 1 bắt đầu từ mùng 2 (Thứ Hai) đến mùng 8 (Chủ Nhật)
@@ -25,7 +25,7 @@ function getWeekDateRangeByMonth(year: number, month: number, weekNumber: number
     endDay = Math.min(endDay, totalDays);
 
     const pad = (num: number) => num.toString().padStart(2, '0');
-    
+
     // Ép cứng múi giờ Việt Nam (+07:00) cho truy vấn DB
     const startOfWeek = new Date(`${year}-${pad(month)}-${pad(startDay)}T00:00:00+07:00`);
     const endOfWeek = new Date(`${year}-${pad(month)}-${pad(endDay)}T23:59:59.999+07:00`);
@@ -127,7 +127,7 @@ export async function GET(req: Request) {
 
                 const validUserLogs = rawUserLogs.filter(log => {
                     if (String(log.action || "").toUpperCase() !== "DAILY_REPORT") return false;
-                    
+
                     // Chặn thẳng nếu task đang bị cờ isReject
                     if (log.task?.isReject) return false;
 
@@ -200,20 +200,21 @@ export async function GET(req: Request) {
                         const baseTaskDuration = Math.max(0, Number(task.duration) || 0);
                         // EDIT được cộng đủ phút nối bài cũ, vẫn chỉ tính 1 bài/Task/khâu.
                         // CONTENT, ANIMATION và PUBLISH giữ nguyên task.duration.
-                        const extraEditDuration = jobCategory === 'EDIT'
-                            ? Math.max(0, Number(task.editExtraDuration) || 0)
-                            : 0;
-                        const actualTaskDuration = baseTaskDuration + extraEditDuration;
+                        const extraJoinedDuration =
+                            ['EDIT', 'PUBLISH'].includes(jobCategory)
+                                ? Math.max(0, Number(task.editExtraDuration) || 0)
+                                : 0;
+                        const actualTaskDuration =baseTaskDuration + extraJoinedDuration;
 
                         // 🚀 BƯỚC 2: LỌC KPI THÔNG MINH (SMART FILTER CÂN CẢ 2 BÀI GIỐNG NHAU KHÁC PHÚT)
                         const findSmartTarget = (isChannelSpecific: boolean) => {
                             const baseFilter = (t: any) => {
                                 const matchChannel = isChannelSpecific ? (t.channelId === channelId) : (!t.channelId || t.channelId === "");
                                 const matchJob = (t.jobCategory || 'CONTENT') === jobCategory;
-                                
+
                                 // 🚀 ĐẶC QUYỀN QUẢN LÝ KÊNH: Bỏ qua kiểm tra Mới/Sửa, khớp tất cả
                                 const matchRework = jobCategory === 'PUBLISH' ? true : Boolean(t.isRework) === isReworkTask;
-        
+
                                 return matchChannel && matchJob && matchRework;
                             };
 
@@ -484,22 +485,26 @@ export async function POST(req: Request) {
                     },
                 })
                 : await tx.weeklyKPI.create({
-                    data: { userId, year: pYear, month: pMonth, weekNumber: pWeek,
-                        targetValue: pTarget, targetDetails: cleanedDetails, note: finalNote },
+                    data: {
+                        userId, year: pYear, month: pMonth, weekNumber: pWeek,
+                        targetValue: pTarget, targetDetails: cleanedDetails, note: finalNote
+                    },
                 });
 
             // Luôn ghi lần giao đầu và các thay đổi thật sự, kể cả trước chốt.
             // Mọi lần sửa sau khi đã từng chốt được gắn POSTLOCK_EDIT, dù đang mở khóa.
             if (!existing || changes.length > 0) {
-                await tx.kpiChangeHistory.create({ data: {
-                    weeklyKpiId: record.id,
-                    editorId: editorId || null,
-                    editorName,
-                    action: !existing ? "CREATED" : priorLocked ? "POSTLOCK_EDIT" : "PRELOCK_EDIT",
-                    beforeState: beforeState as any,
-                    afterState: afterState as any,
-                    changes,
-                }});
+                await tx.kpiChangeHistory.create({
+                    data: {
+                        weeklyKpiId: record.id,
+                        editorId: editorId || null,
+                        editorName,
+                        action: !existing ? "CREATED" : priorLocked ? "POSTLOCK_EDIT" : "PRELOCK_EDIT",
+                        beforeState: beforeState as any,
+                        afterState: afterState as any,
+                        changes,
+                    }
+                });
             }
             return record;
         });

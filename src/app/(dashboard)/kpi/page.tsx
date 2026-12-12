@@ -554,6 +554,7 @@ export default function KpiDashboard() {
                 cols.push({ width: 12 }); // 9. KPI Hoàn thành
                 cols.push({ width: 12 }); // 10. %
             }
+            cols.push({ width: 18 }); // CỘT % TRUNG BÌNH THÁNG
             cols.push({ width: 35 }); // CỘT GHI CHÚ
             ws.columns = cols;
 
@@ -584,7 +585,9 @@ export default function KpiDashboard() {
                 weekCell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
             }
 
-            const finalColIndex = 5 + (weeksToExport.length * 5) + 1;
+            const monthPercentColIndex = 5 + (weeksToExport.length * 5) + 1;
+            const finalColIndex = monthPercentColIndex + 1;
+
             const noteHeaderCell = ws.getCell(2, finalColIndex);
             noteHeaderCell.value = "Ghi chú";
             noteHeaderCell.font = { name: 'Times New Roman', size: 10, bold: true, color: { argb: 'FFFF0000' } };
@@ -595,7 +598,7 @@ export default function KpiDashboard() {
             for (let i = 0; i < weeksToExport.length; i++) {
                 headers.push('Khâu (Job)', 'Thời lượng video (phút)', 'KPI được giao/Tuần', 'KPI hoàn thành/Tuần', 'Mức độ hoàn thành');
             }
-            headers.push(''); // Cột Ghi Chú để trống dòng 3
+            headers.push('', ''); // Cột % tháng đã merge hàng 2-3; Ghi chú để trống hàng 3
             
             const row3 = ws.addRow(headers);
             row3.height = 45;
@@ -607,6 +610,14 @@ export default function KpiDashboard() {
                 }
                 cell.border = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } };
             });
+
+            // Cột % tổng tháng: trung bình cộng % các tuần xuất ra.
+            ws.mergeCells(2, monthPercentColIndex, 3, monthPercentColIndex);
+            const monthPercentHeaderCell = ws.getCell(2, monthPercentColIndex);
+            monthPercentHeaderCell.value = "% TỔNG CẢ THÁNG\n(TB các tuần)";
+            monthPercentHeaderCell.font = { name: 'Times New Roman', size: 10, bold: true, color: { argb: 'FF000000' } };
+            monthPercentHeaderCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF00FFFF' } };
+            monthPercentHeaderCell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
 
             for (let i = 1; i <= finalColIndex; i++) {
                 ws.getCell(2, i).border = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } };
@@ -697,11 +708,17 @@ export default function KpiDashboard() {
                         rowData.push(jobLabel, tMins, giao, hoanThanh, percentStr);
                     }
 
-                    if (tIdx === 0) {
-                        rowData.push(u.userNote || "");
-                    } else {
-                        rowData.push("");
-                    }
+                    // Trung bình số học phần trăm các tuần được xuất; tuần chưa có KPI = 0%.
+                    // Dùng trực tiếp weekKpi.percent do API KPI tính, không tính lại từ số bài.
+                    const monthAvgPercent = weeksToExport.length > 0
+                        ? weeksToExport.reduce((sum, w) => {
+                            const p = Number(u.weeks[w]?.percent);
+                            return sum + (Number.isFinite(p) ? p : 0);
+                        }, 0) / weeksToExport.length
+                        : 0;
+
+                    rowData.push(tIdx === 0 ? monthAvgPercent / 100 : "");
+                    rowData.push(tIdx === 0 ? (u.userNote || "") : "");
 
                     const r = ws.addRow(rowData);
                     r.eachCell((cell, colNum) => {
@@ -709,7 +726,14 @@ export default function KpiDashboard() {
                         cell.alignment = { vertical: 'middle', horizontal: 'center' };
                         cell.border = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } };
 
-                        if (colNum === finalColIndex) {
+                        if (colNum === monthPercentColIndex) {
+                            cell.numFmt = '0.0%';
+                            cell.font = {
+                                name: 'Times New Roman', size: 12, bold: true,
+                                color: { argb: monthAvgPercent >= 100 ? 'FF008000' : 'FFFF0000' }
+                            };
+                            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFFE0' } };
+                        } else if (colNum === finalColIndex) {
                             cell.alignment = { vertical: 'top', horizontal: 'left', wrapText: true };
                             cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFFFF' } };
                         } else if (colNum > 5 && colNum < finalColIndex) {
@@ -761,6 +785,7 @@ export default function KpiDashboard() {
                     ws.mergeCells(startRow, 1, startRow + numRows - 1, 1);
                     ws.mergeCells(startRow, 3, startRow + numRows - 1, 3);
                     ws.mergeCells(startRow, 4, startRow + numRows - 1, 4);
+                    ws.mergeCells(startRow, monthPercentColIndex, startRow + numRows - 1, monthPercentColIndex);
                     ws.mergeCells(startRow, finalColIndex, startRow + numRows - 1, finalColIndex);
 
                     let mergeStart = startRow;
@@ -818,6 +843,7 @@ export default function KpiDashboard() {
             setIsExporting(false);
         }
     };
+
 
     if (isManager && !canFilterTeam && !queryTeamId) return <div className="h-full flex-1 p-8 text-center text-slate-500 flex items-center justify-center font-medium">Bạn chưa được phân vào Team nào để xem KPI.</div>;
 
