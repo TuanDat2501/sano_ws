@@ -266,15 +266,28 @@ export default function KpiDashboard() {
                 return "GENERAL";
             };
 
+            // Giống API KPI: phút thực tế EDIT và PUBLISH đều gồm phút nối.
+            // Thời lượng trong targetDetails vẫn là phút/bài đã giao (không cộng phút nối).
+            const getActualLogMinutes = (log: any): number => {
+                const baseMinutes = Math.max(0, Number(log.task?.duration) || 0);
+                const job = getLogJobCategory(log);
+                const extraMinutes = (job === 'EDIT' || job === 'PUBLISH')
+                    ? Math.max(0, Number(log.task?.editExtraDuration) || 0)
+                    : 0;
+                return baseMinutes + extraMinutes;
+            };
+
             const currentRealInfo = getCurrentWeekInfo();
             let weeksToExport = [...availableWeeks];
             if (selectedYear === currentRealInfo.year && selectedMonth === currentRealInfo.month) {
                 weeksToExport = weeksToExport.filter(w => w <= currentRealInfo.week);
             }
 
-            const weekPromises = weeksToExport.map(w =>
-                fetch(`/api/kpi?teamId=${queryTeamId}&year=${selectedYear}&month=${selectedMonth}&week=${w}`).then(res => res.json())
-            );
+            const weekPromises = weeksToExport.map(async w => {
+                const res = await fetch(`/api/kpi?teamId=${queryTeamId}&year=${selectedYear}&month=${selectedMonth}&week=${w}`);
+                if (!res.ok) throw new Error(`Không thể tải KPI tuần ${w} (HTTP ${res.status})`);
+                return res.json();
+            });
             const weeksData = await Promise.all(weekPromises);
 
             const userMap = new Map();
@@ -325,7 +338,7 @@ export default function KpiDashboard() {
                     if (userKpi.logs && userKpi.logs.length > 0) {
                         userKpi.logs.forEach((log: any) => {
                             if (log.isCounted && log.task) {
-                                const safeDuration = Number(log.task.duration) || 0;
+                                const safeDuration = getActualLogMinutes(log);
                                 const safeJobCategory = getLogJobCategory(log);
                                 const safeRework = safeJobCategory === 'PUBLISH' ? false : Boolean(log.task.isRework);
                                 const safeChannelName = log.task.channel?.name || "Khác";
@@ -611,10 +624,10 @@ export default function KpiDashboard() {
                 cell.border = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } };
             });
 
-            // Cột % tổng tháng: trung bình cộng % các tuần xuất ra.
+            // Cột % tổng tháng: tỷ lệ tổng phút thực tế / tổng phút KPI giao.
             ws.mergeCells(2, monthPercentColIndex, 3, monthPercentColIndex);
             const monthPercentHeaderCell = ws.getCell(2, monthPercentColIndex);
-            monthPercentHeaderCell.value = "% TỔNG CẢ THÁNG\n(TB các tuần)";
+            monthPercentHeaderCell.value = "% TỔNG CẢ THÁNG\n(Tổng phút thực tế / KPI giao)";
             monthPercentHeaderCell.font = { name: 'Times New Roman', size: 10, bold: true, color: { argb: 'FF000000' } };
             monthPercentHeaderCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF00FFFF' } };
             monthPercentHeaderCell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
@@ -674,19 +687,25 @@ export default function KpiDashboard() {
                                         (tg.jobCategory === 'PUBLISH' ? true : Boolean(d.isRework) === Boolean(tg.isRework))
                                     );
                                     if (detail) {
-                                        giao = detail.targetCount || 0;
+                                        giao = Number(detail.targetCount) || 0;
+                                        // API đã chạy Smart Filter: EDIT/PUBLISH cộng phút nối,
+                                        // ưu tiên đúng phút rồi fallback theo khâu/kênh.
+                                        // Không tự đếm lại log bằng so khớp phút tuyệt đối.
+                                        hoanThanh = Number(detail.actualCount) || 0;
                                     }
                                 }
 
-                                if (weekKpi.logs && weekKpi.logs.length > 0) {
+                                // Chỉ dùng đếm log khi tuần này hoàn toàn không có targetDetails.
+                                // Khi đã có chỉ tiêu, số hoàn thành phải lấy theo phân bổ
+                                // actualCount của API để không đếm trùng/sai Smart Filter.
+                                if ((!weekKpi.targetDetails || weekKpi.targetDetails.length === 0) && weekKpi.logs?.length) {
                                     let actualCount = 0;
                                     weekKpi.logs.forEach((log: any) => {
                                         if (log.isCounted && log.task) {
-                                            const lDur = Number(log.task.duration) || 0;
+                                            const lDur = getActualLogMinutes(log);
                                             const lChan = log.task.channel?.name || "Khác";
                                             const lJob = getLogJobCategory(log);
                                             const lRew = lJob === 'PUBLISH' ? false : Boolean(log.task.isRework);
-
                                             if (lDur === tg.duration && lRew === tg.isRework && lChan === tg.channelName && lJob === tg.jobCategory) {
                                                 actualCount++;
                                             }
@@ -708,14 +727,24 @@ export default function KpiDashboard() {
                         rowData.push(jobLabel, tMins, giao, hoanThanh, percentStr);
                     }
 
-                    // Trung bình số học phần trăm các tuần được xuất; tuần chưa có KPI = 0%.
-                    // Dùng trực tiếp weekKpi.percent do API KPI tính, không tính lại từ số bài.
-                    const monthAvgPercent = weeksToExport.length > 0
-                        ? weeksToExport.reduce((sum, w) => {
-                            const p = Number(u.weeks[w]?.percent);
-                            return sum + (Number.isFinite(p) ? p : 0);
-                        }, 0) / weeksToExport.length
-                        : 0;
+                    // Đồng bộ API KPI tháng: tổng phút thực tế / tổng phút KPI giao.
+                    // Không lấy trung bình cộng % các tuần (và không làm tròn từng tuần).
+                    // Trường hợp không có chỉ tiêu chi tiết, API fallback theo tổng số bài.
+                    const monthTargetMinutes = weeksToExport.reduce(
+                        (sum, w) => sum + (Number(u.weeks[w]?.totalTargetMinutes) || 0), 0
+                    );
+                    const monthActualMinutes = weeksToExport.reduce(
+                        (sum, w) => sum + (Number(u.weeks[w]?.totalActualMinutes) || 0), 0
+                    );
+                    const monthTargetCount = weeksToExport.reduce(
+                        (sum, w) => sum + (Number(u.weeks[w]?.targetValue) || 0), 0
+                    );
+                    const monthActualCount = weeksToExport.reduce(
+                        (sum, w) => sum + (Number(u.weeks[w]?.actualValue) || 0), 0
+                    );
+                    const monthAvgPercent = monthTargetMinutes > 0
+                        ? (monthActualMinutes / monthTargetMinutes) * 100
+                        : monthTargetCount > 0 ? (monthActualCount / monthTargetCount) * 100 : 0;
 
                     rowData.push(tIdx === 0 ? monthAvgPercent / 100 : "");
                     rowData.push(tIdx === 0 ? (u.userNote || "") : "");
@@ -727,7 +756,7 @@ export default function KpiDashboard() {
                         cell.border = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } };
 
                         if (colNum === monthPercentColIndex) {
-                            cell.numFmt = '0.0%';
+                            cell.numFmt = '0.00%';
                             cell.font = {
                                 name: 'Times New Roman', size: 12, bold: true,
                                 color: { argb: monthAvgPercent >= 100 ? 'FF008000' : 'FFFF0000' }
@@ -838,7 +867,7 @@ export default function KpiDashboard() {
 
         } catch (error) {
             console.error(error);
-            showToast("error", "Lỗi xuất file Excel!");
+            showToast("error", error instanceof Error ? error.message : "Lỗi xuất file Excel!");
         } finally {
             setIsExporting(false);
         }

@@ -191,12 +191,13 @@ export async function GET(req: Request) {
                     const jobCategory = uniqueKey.split('_').pop() || 'CONTENT';
                     const channelId = task.channel?.id;
                     const isReworkTask = Boolean(task.isRework);
-                    // EDIT: cong phut noi bai cu, van chi tinh 1 bai cho moi task/khau.
+                    // Dong bo /api/kpi: EDIT va PUBLISH cong phut noi bai cu.
+                    // Van chi tinh 1 bai cho moi Task/khau (uniqueTasks khong thay doi).
                     const baseTaskDuration = Math.max(0, Number(task.duration) || 0);
-                    const extraEditDuration = jobCategory === 'EDIT'
+                    const extraJoinedDuration = (jobCategory === 'EDIT' || jobCategory === 'PUBLISH')
                         ? Math.max(0, Number(task.editExtraDuration) || 0)
                         : 0;
-                    const actualTaskDuration = baseTaskDuration + extraEditDuration;
+                    const actualTaskDuration = baseTaskDuration + extraJoinedDuration;
 
                     const findSmartTarget = (isChannelSpecific: boolean) => {
                         const baseFilter = (t: any) => {

@@ -116,13 +116,17 @@ export default function DashboardEmployee() {
                             {/* 🚀 ĐÃ SỬA: Dùng grid-cols-1 md:grid-cols-2 để thanh progress ngắn lại, gọn gàng */}
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[180px] overflow-y-auto custom-scrollbar pr-1">
                                 {stats.targetDetails.map((detail: any, idx: number) => {
-                                    const detailPercent = detail.targetCount > 0 ? Math.round((detail.actualCount / detail.targetCount) * 100) : 0;
+                                    // Dong bo voi API KPI: % chi tiet tinh theo phut thuc te / phut giao.
+                                    const targetMinutes = (Number(detail.targetCount) || 0) * (Number(detail.duration) || 0);
+                                    const actualMinutes = Number(detail.actualMinutes) || 0;
+                                    const detailPercent = targetMinutes > 0 ? Math.round((actualMinutes / targetMinutes) * 100) : 0;
                                     return (
                                         <div key={idx} className="bg-slate-50 p-3.5 rounded-xl border border-slate-100/60 transition-colors hover:bg-slate-100">
                                             <div className="flex justify-between items-start mb-2.5">
                                                 <div className="min-w-0 pr-3">
                                                     <p className="text-xs md:text-sm font-bold text-slate-700 truncate">{detail.channelName || "Kênh ẩn"}</p>
                                                     <p className="text-[10px] text-slate-500 font-medium mt-0.5">Mục tiêu: {detail.duration} phút/bài</p>
+                                                    <p className="text-[10px] text-slate-500 font-medium mt-0.5">{actualMinutes.toLocaleString("vi-VN")} / {targetMinutes.toLocaleString("vi-VN")} phút</p>
                                                 </div>
                                                 <div className="text-right shrink-0 flex flex-col justify-between items-end">
                                                     <p className="text-xs md:text-sm font-black text-slate-800">

@@ -123,11 +123,21 @@ export default function KpiEmployeeDetail({ activeKpi, isLoading }: { activeKpi:
         return cleanAndExtractUrl(rawLink);
     };
 
-    // Cùng cách tính với API KPI: chỉ báo cáo EDIT mới cộng phút nối bài cũ.
+    // Đồng bộ API KPI: báo cáo EDIT và PUBLISH đều cộng phút nối bài cũ.
     // Đây là dữ liệu hiển thị, không thay đổi kết quả KPI hoặc TaskLog.
     const getSubmittedDuration = (log: any) => {
         const baseMinutes = Math.max(0, Number(log.task?.duration) || 0);
-        const extraMinutes = String(log.jobCategory || '').toUpperCase() === 'EDIT'
+        const category = String(log.jobCategory || '').toUpperCase();
+        const details = String(log.details || '').toLowerCase();
+        // Log cũ có thể không có jobCategory: dùng cùng thứ tự phân loại với API.
+        const inferredCategory = category || (
+            details.includes('gán thủ công') ? 'MANUAL' :
+            details.includes('kịch bản') || details.includes('bố cục') ? 'CONTENT' :
+            details.includes('prj thô') || details.includes('link project') || details.includes('audio') || details.includes('âm thanh') || details.includes('video render') ? 'EDIT' :
+            details.includes('chuyển động') ? 'ANIMATION' :
+            details.includes('đã đăng') || details.includes('thumbnail') ? 'PUBLISH' : 'GENERAL'
+        );
+        const extraMinutes = ['EDIT', 'PUBLISH'].includes(inferredCategory)
             ? Math.max(0, Number(log.task?.editExtraDuration) || 0)
             : 0;
         return { baseMinutes, extraMinutes, totalMinutes: baseMinutes + extraMinutes };
@@ -246,7 +256,7 @@ export default function KpiEmployeeDetail({ activeKpi, isLoading }: { activeKpi:
                                                     {targetUrl ? <a href={targetUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-sm font-bold text-blue-700 hover:underline">{log.task?.title || 'Task không xác định'} <ExternalLink size={12} className="shrink-0" /></a> : <p className="text-sm font-bold text-slate-800">{log.task?.title || 'Task không xác định'}</p>}
                                                     <p className="mt-1 text-[11px] text-slate-500">{log.task?.channel?.name || 'Chưa gắn kênh'} · {formatNumber(getSubmittedDuration(log).totalMinutes)} phút
                                                         {getSubmittedDuration(log).extraMinutes > 0 && (
-                                                            <span className="block text-[10px] text-blue-700">{formatNumber(getSubmittedDuration(log).baseMinutes)} phút mới + {formatNumber(getSubmittedDuration(log).extraMinutes)} phút nối bài cũ</span>
+                                                            <span className="block text-[10px] text-blue-700">{formatNumber(getSubmittedDuration(log).baseMinutes)} phút gốc + {formatNumber(getSubmittedDuration(log).extraMinutes)} phút nối bài cũ</span>
                                                         )}</p>
                                                 </div>
                                                 <span className="shrink-0 text-[10px] text-slate-400">{new Date(log.createdAt).toLocaleDateString('vi-VN')}</span>
@@ -278,8 +288,8 @@ export default function KpiEmployeeDetail({ activeKpi, isLoading }: { activeKpi:
                                                 <td className="px-3 py-3 text-right align-top text-xs font-semibold text-slate-700">
                                                     <span className="block">{formatNumber(getSubmittedDuration(log).totalMinutes)}</span>
                                                     {getSubmittedDuration(log).extraMinutes > 0 && (
-                                                        <span className="mt-1 block whitespace-nowrap text-[10px] font-medium text-blue-700" title="Phút dựng mới + phút nối bài cũ">
-                                                            {formatNumber(getSubmittedDuration(log).baseMinutes)} mới + {formatNumber(getSubmittedDuration(log).extraMinutes)} nối
+                                                        <span className="mt-1 block whitespace-nowrap text-[10px] font-medium text-blue-700" title="Phút gốc + phút nối bài cũ">
+                                                            {formatNumber(getSubmittedDuration(log).baseMinutes)} gốc + {formatNumber(getSubmittedDuration(log).extraMinutes)} nối
                                                         </span>
                                                     )}
                                                 </td>

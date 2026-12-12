@@ -117,7 +117,7 @@ export async function GET(req: Request) {
                     user: { select: { role: true } },
                     task: {
                         select: {
-                            id: true, duration: true, isRework: true, isReject: true, channelId: true
+                            id: true, duration: true, editExtraDuration: true, isRework: true, isReject: true, channelId: true
                         }
                     }
                 }
@@ -318,14 +318,14 @@ export async function GET(req: Request) {
             });
 
             // 2. Chống đếm trùng + tách riêng MANUAL
-            const uniqueTasks = new Map<string, any>();
+            const uniqueTasks = new Map<string, { task: any; jobCategory: string }>();
             validUserLogs.forEach(log => {
                 if (!log.task) return;
                 const jobCategory = detectJobCategory(log);
                 if (jobCategory && jobCategory !== "GENERAL") {
                     const uniqueKey = jobCategory === "MANUAL" ? `${log.id}_MANUAL` : `${log.taskId}_${jobCategory}`;
                     if (!uniqueTasks.has(uniqueKey)) {
-                        uniqueTasks.set(uniqueKey, log.task);
+                        uniqueTasks.set(uniqueKey, { task: log.task, jobCategory });
                     }
                 }
             });
@@ -349,8 +349,14 @@ export async function GET(req: Request) {
                     totalTargetMinutes += (Number(t.targetCount) || 0) * (Number(t.duration) || 0);
                 });
 
-                uniqueTasks.forEach(task => {
-                    totalActualMinutes += Math.max(0, Number(task.duration) || 0);
+                uniqueTasks.forEach(({ task, jobCategory }) => {
+                    const baseMinutes = Math.max(0, Number(task.duration) || 0);
+                    // Giống /api/kpi: EDIT và PUBLISH tính cả thời lượng nối bài cũ,
+                    // nhưng vẫn chỉ tính một bài cho mỗi Task/khâu.
+                    const extraMinutes = jobCategory === "EDIT" || jobCategory === "PUBLISH"
+                        ? Math.max(0, Number(task.editExtraDuration) || 0)
+                        : 0;
+                    totalActualMinutes += baseMinutes + extraMinutes;
                 });
             }
 
