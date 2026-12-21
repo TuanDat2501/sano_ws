@@ -73,23 +73,98 @@ const formatHistoryTime = (value?: string | Date | null) => {
     });
 };
 
+// Thu gọn các dòng "Số bài / Thời lượng / Tổng phút" thành 1 dòng mỗi nhóm.
+// Chi tiết gốc vẫn giữ nguyên và có thể mở ra để đối soát.
+const summarizeHistoryChanges = (changes: string[]): string[] => {
+    const groups = new Map<string, { count?: string; minutes?: string; others: string[] }>();
+    for (const change of changes) {
+        const pos = change.indexOf(": ");
+        if (pos < 0) {
+            const item = groups.get("Thay đổi khác") || { others: [] };
+            item.others.push(change);
+            groups.set("Thay đổi khác", item);
+            continue;
+        }
+        const groupName = change.slice(0, pos).trim();
+        const content = change.slice(pos + 2).trim();
+        const item = groups.get(groupName) || { others: [] };
+        const count = content.match(/^Số bài\s+(.+)$/i);
+        const minutes = content.match(/^Tổng phút giao\s+(.+)$/i);
+        if (count) item.count = count[1];
+        else if (minutes) item.minutes = minutes[1].replace(/\s*phút\s*$/i, "");
+        else if (!/^Thời lượng\s+/i.test(content)) item.others.push(content);
+        groups.set(groupName, item);
+    }
+    return [...groups.entries()].flatMap(([groupName, item]) => {
+        const parts = [item.count ? `${item.count} bài` : "", item.minutes ? `${item.minutes} phút` : "", ...item.others].filter(Boolean);
+        return parts.length ? [`${groupName}: ${parts.join(" · ")}`] : [];
+    });
+};
+
+// Chỉ ẩn CREATED khi đang xem chính tuần hiện tại và hôm nay là thứ Hai (giờ Việt Nam).
+// Không xóa hoặc chỉnh sửa bản ghi lịch sử trong database.
+const hideCreatedForCurrentMonday = (year: number, month: number, week: number) => {
+    if (week < 1 || week > 5) return false;
+    const parts = new Intl.DateTimeFormat("en-US", {
+        timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "numeric", day: "numeric"
+    }).formatToParts(new Date());
+    const value = (type: string) => Number(parts.find(p => p.type === type)?.value || 0);
+    const y = value("year"), m = value("month"), d = value("day");
+    if (y !== year || m !== month || new Date(Date.UTC(y, m - 1, d)).getUTCDay() !== 1) return false;
+    const firstWeekday = new Date(Date.UTC(year, month - 1, 1)).getUTCDay();
+    const firstEnd = firstWeekday === 0 ? 8 : 1 + (7 - firstWeekday);
+    const start = week === 1 ? (firstWeekday === 0 ? 2 : 1) : firstEnd + (week - 2) * 7 + 1;
+    const end = week === 1 ? firstEnd : Math.min(firstEnd + (week - 1) * 7, new Date(Date.UTC(year, month, 0)).getUTCDate());
+    return d >= start && d <= end;
+};
+
+// Một dòng tóm tắt trong bảng; bấm để xem toàn bộ thay đổi mà không mất dữ liệu.
 const HistoryEntryCard = ({ entry, latest = false }: { entry: KpiHistoryEntry; latest?: boolean }) => {
     const changes = getHistoryChanges(entry.changes);
+    const summary = summarizeHistoryChanges(changes);
+    const preview = summary.join(" | ") || (changes.length ? changes.join(" | ") : "Không có nội dung thay đổi chi tiết");
+
     return (
-        <div className={`rounded-lg border p-2 break-words ${latest ? "border-blue-200 bg-blue-50/60" : "border-slate-200 bg-white"}`}>
-            <div className="flex flex-wrap items-start justify-between gap-1">
-                <span className="font-bold text-slate-800">{entry.editorName?.trim() || "Chưa xác định người sửa"}</span>
-                <span className="text-[10px] text-slate-500">{formatHistoryTime(entry.createdAt)}</span>
-            </div>
-            <div className="mt-1 text-[10px] font-semibold text-blue-700">{historyActionLabel(entry.action)}</div>
-            {changes.length > 0 && (
-                <div className="mt-1 space-y-1 text-[11px] font-normal leading-relaxed text-slate-700">
-                    {changes.map((change, idx) => <div key={idx} className="whitespace-pre-wrap">{change}</div>)}
+        <details
+            className={`group/entry rounded-lg border px-2 py-1.5 min-w-0 ${latest ? "border-blue-200 bg-blue-50/60" : "border-slate-200 bg-white"}`}
+            onClick={e => e.stopPropagation()}
+        >
+            <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden min-w-0">
+                <div className="flex items-center justify-between gap-2 min-w-0">
+                    <span className="min-w-0 truncate text-[10px] font-bold text-slate-800" title={entry.editorName || "Chưa rõ người sửa"}>
+                        {entry.editorName?.trim() || "Chưa rõ người sửa"}
+                    </span>
+                    <span className="shrink-0 whitespace-nowrap text-[9px] text-slate-500">{formatHistoryTime(entry.createdAt)}</span>
                 </div>
-            )}
-        </div>
+                <div className="mt-0.5 text-[10px] font-semibold text-blue-700">{historyActionLabel(entry.action)}</div>
+                <div className="mt-0.5 truncate text-[10px] font-normal text-slate-700" title={preview}>{preview}</div>
+                <div className="mt-1 text-[10px] font-semibold text-blue-600 group-open/entry:hidden">▸ Xem đầy đủ</div>
+                <div className="mt-1 hidden text-[10px] font-semibold text-blue-600 group-open/entry:block">▾ Thu gọn</div>
+            </summary>
+            <div className="mt-2 max-h-60 space-y-1 overflow-y-auto border-t border-slate-200 pt-2 text-[10px] font-normal leading-relaxed text-slate-700">
+                {changes.length ? changes.map((change, idx) => (
+                    <div key={idx} className="whitespace-pre-wrap break-words">{change}</div>
+                )) : <div>Không có nội dung thay đổi chi tiết.</div>}
+            </div>
+        </details>
     );
 };
+
+// Lịch sử dạng chuỗi cũ cũng được thu gọn và mở rộng tương tự.
+const LegacyHistoryCard = ({ content, latest = false }: { content: string; latest?: boolean }) => (
+    <details
+        className={`group/legacy min-w-0 rounded-lg border px-2 py-1.5 ${latest ? "border-blue-200 bg-blue-50/60" : "border-amber-100 bg-amber-50/50"}`}
+        onClick={e => e.stopPropagation()}
+    >
+        <summary className="list-none cursor-pointer [&::-webkit-details-marker]:hidden min-w-0">
+            <div className="text-[10px] font-semibold text-amber-700">Lịch sử cũ</div>
+            <div className="mt-0.5 truncate text-[10px] font-normal text-slate-700" title={content}>{content.replace(/\s+/g, " ")}</div>
+            <div className="mt-1 text-[10px] font-semibold text-blue-600 group-open/legacy:hidden">▸ Xem đầy đủ</div>
+            <div className="mt-1 hidden text-[10px] font-semibold text-blue-600 group-open/legacy:block">▾ Thu gọn</div>
+        </summary>
+        <div className="mt-2 max-h-60 overflow-y-auto whitespace-pre-wrap break-words border-t border-slate-200 pt-2 text-[10px] font-normal text-slate-700">{content}</div>
+    </details>
+);
 
 // ========================================================
 // 🚀 COMPONENT MODAL: SAO CHÉP TARGET TỪ TUẦN CŨ SANG TUẦN MỚI
@@ -592,8 +667,9 @@ export default function KpiTeamTable({
                                 const { manualNote, historyStr, historyLogs } = processLogs(user.note);
                                 // API /api/kpi trả kpiHistory từ bảng KpiChangeHistory (mới nhất trước).
                                 // Không còn lấy lịch sử chuẩn từ WeeklyKPI.note.
+                                const hideCreated = hideCreatedForCurrentMonday(Number(year), Number(month), Number(week));
                                 const kpiHistory: KpiHistoryEntry[] = (Array.isArray(user.kpiHistory) ? user.kpiHistory : [])
-                                    .filter((h: any) => h && typeof h === "object")
+                                    .filter((h: any) => h && typeof h === "object" && !(hideCreated && h.action === "CREATED"))
                                     .sort((a: KpiHistoryEntry, b: KpiHistoryEntry) =>
                                         new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
                                     );
@@ -695,12 +771,10 @@ export default function KpiTeamTable({
                                                 {/* Lịch sử từ KpiChangeHistory; giữ khả năng xem note lịch sử cũ trước migration. */}
                                                 <td className="border border-slate-200 p-2 text-[11px] font-medium align-middle bg-inherit" onClick={e => e.stopPropagation()}>
                                                     {latestHistory || historyLogs.length > 0 ? (
-                                                        <div className="min-w-[190px] max-w-[320px] space-y-1.5">
+                                                        <div className="min-w-[175px] max-w-[280px] space-y-1">
                                                             {latestHistory && <HistoryEntryCard entry={latestHistory} latest />}
                                                             {!latestHistory && historyLogs.length > 0 && (
-                                                                <div className="whitespace-pre-wrap break-words rounded-lg border border-blue-100 bg-blue-50/60 px-2 py-1.5 text-[11px] leading-relaxed text-slate-700">
-                                                                    {historyLogs[historyLogs.length - 1]}
-                                                                </div>
+                                                                <LegacyHistoryCard content={historyLogs[historyLogs.length - 1]} latest />
                                                             )}
                                                             {(olderHistory.length > 0 || historyLogs.length > (latestHistory ? 0 : 1)) && (
                                                                 <details className="group/history">
@@ -710,17 +784,14 @@ export default function KpiTeamTable({
                                                                     <div className="mt-2 max-h-64 space-y-1.5 overflow-y-auto custom-scrollbar">
                                                                         {olderHistory.map(entry => <HistoryEntryCard key={entry.id} entry={entry} />)}
                                                                         {(latestHistory ? [...historyLogs].reverse() : historyLogs.slice(0, -1).reverse()).map((entry, i) => (
-                                                                            <div key={`legacy-${i}`} className="whitespace-pre-wrap break-words rounded-lg border border-amber-100 bg-amber-50/50 p-2 text-[11px] font-normal leading-relaxed text-slate-600">
-                                                                                <div className="mb-1 text-[10px] font-semibold text-amber-700">Lịch sử cũ (note)</div>
-                                                                                {entry}
-                                                                            </div>
+                                                                            <LegacyHistoryCard key={`legacy-${i}`} content={entry} />
                                                                         ))}
                                                                     </div>
                                                                 </details>
                                                             )}
                                                         </div>
                                                     ) : (
-                                                        <span className="italic text-slate-400">Chưa có lịch sử chỉnh sửa.</span>
+                                                        <span className="italic text-slate-400">Chưa có chỉnh sửa.</span>
                                                     )}
                                                 </td>
                                             </>
