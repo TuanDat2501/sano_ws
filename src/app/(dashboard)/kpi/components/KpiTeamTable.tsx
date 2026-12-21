@@ -29,6 +29,68 @@ const processLogs = (note: string) => {
     return { manualNote, historyStr, latestLog: historyLogs.at(-1) || "", historyLogs };
 };
 
+// Lịch sử chuẩn được lưu ở KpiChangeHistory, độc lập với ghi chú thủ công.
+// Tương thích dữ liệu JSON Prisma (changes là string[], hoặc JSON không đúng định dạng).
+type KpiHistoryEntry = {
+    id: string;
+    action?: string | null;
+    editorName?: string | null;
+    createdAt?: string | Date | null;
+    changes?: unknown;
+};
+
+const getHistoryChanges = (raw: unknown): string[] => {
+    if (Array.isArray(raw)) return raw.map(v => typeof v === "string" ? v : JSON.stringify(v));
+    if (typeof raw === "string") {
+        try {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) return parsed.map(v => typeof v === "string" ? v : JSON.stringify(v));
+        } catch { /* Dữ liệu cũ ở dạng văn bản thông thường */ }
+        return raw.trim() ? [raw] : [];
+    }
+    return [];
+};
+
+const historyActionLabel = (action?: string | null) => {
+    switch (action) {
+        case "CREATED": return "Giao KPI lần đầu";
+        case "PRELOCK_EDIT": return "Chỉnh sửa trước chốt";
+        case "POSTLOCK_EDIT": return "Chỉnh sửa sau chốt";
+        case "LOCKED": return "Chốt KPI";
+        case "UNLOCKED": return "Mở khóa KPI";
+        default: return action || "Cập nhật KPI";
+    }
+};
+
+const formatHistoryTime = (value?: string | Date | null) => {
+    if (!value) return "Không rõ thời gian";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "Không rõ thời gian";
+    return date.toLocaleString("vi-VN", {
+        timeZone: "Asia/Ho_Chi_Minh",
+        day: "2-digit", month: "2-digit", year: "numeric",
+        hour: "2-digit", minute: "2-digit", second: "2-digit"
+    });
+};
+
+const HistoryEntryCard = ({ entry, latest = false }: { entry: KpiHistoryEntry; latest?: boolean }) => {
+    const changes = getHistoryChanges(entry.changes);
+    return (
+        <div className={`rounded-lg border p-2 break-words ${latest ? "border-blue-200 bg-blue-50/60" : "border-slate-200 bg-white"}`}>
+            <div className="flex flex-wrap items-start justify-between gap-1">
+                <span className="font-bold text-slate-800">{entry.editorName?.trim() || "Chưa xác định người sửa"}</span>
+                <span className="text-[10px] text-slate-500">{formatHistoryTime(entry.createdAt)}</span>
+            </div>
+            <div className="mt-1 text-[10px] font-semibold text-blue-700">{historyActionLabel(entry.action)}</div>
+            {changes.length > 0 && (
+                <div className="mt-1 space-y-1 text-[11px] font-normal leading-relaxed text-slate-700">
+                    {changes.map((change, idx) => <div key={idx} className="whitespace-pre-wrap">{change}</div>)}
+                </div>
+            )}
+        </div>
+    );
+};
+
 // ========================================================
 // 🚀 COMPONENT MODAL: SAO CHÉP TARGET TỪ TUẦN CŨ SANG TUẦN MỚI
 // ========================================================
@@ -527,7 +589,16 @@ export default function KpiTeamTable({
                                 const isCellBlocked = isLockedStatus && !isAdminOrHR;
                                 
                                 // 🚀 ÁP DỤNG BỘ LỌC ĐỂ BÓC TÁCH RIÊNG PHẦN GHI CHÚ NHẬP TAY RA KHỎI SYSTEM LOG
-                                const { manualNote, historyStr, latestLog, historyLogs } = processLogs(user.note);
+                                const { manualNote, historyStr, historyLogs } = processLogs(user.note);
+                                // API /api/kpi trả kpiHistory từ bảng KpiChangeHistory (mới nhất trước).
+                                // Không còn lấy lịch sử chuẩn từ WeeklyKPI.note.
+                                const kpiHistory: KpiHistoryEntry[] = (Array.isArray(user.kpiHistory) ? user.kpiHistory : [])
+                                    .filter((h: any) => h && typeof h === "object")
+                                    .sort((a: KpiHistoryEntry, b: KpiHistoryEntry) =>
+                                        new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+                                    );
+                                const latestHistory = kpiHistory[0];
+                                const olderHistory = kpiHistory.slice(1);
 
                                 return (
                                     <tr key={user.userId} className="transition-colors group odd:bg-white even:bg-slate-50/80 hover:bg-blue-50/40 cursor-pointer" onClick={() => onRowClick(user.userId)}>
@@ -621,22 +692,26 @@ export default function KpiTeamTable({
                                                     />
                                                 </td>
 
-                                                {/* Lịch sử đúng nghĩa: chỉ hiển thị các sự kiện có timestamp.
-                                                    oldTargetValue là giá trị lưu phụ trợ, không phải một sự kiện. */}
+                                                {/* Lịch sử từ KpiChangeHistory; giữ khả năng xem note lịch sử cũ trước migration. */}
                                                 <td className="border border-slate-200 p-2 text-[11px] font-medium align-middle bg-inherit" onClick={e => e.stopPropagation()}>
-                                                    {historyLogs.length > 0 ? (
-                                                        <div className="min-w-[190px] max-w-[300px] space-y-1.5">
-                                                            <div className="whitespace-pre-wrap break-words rounded-lg border border-blue-100 bg-blue-50/60 px-2 py-1.5 text-[11px] leading-relaxed text-slate-700">
-                                                                {latestLog}
-                                                            </div>
-                                                            {historyLogs.length > 1 && (
+                                                    {latestHistory || historyLogs.length > 0 ? (
+                                                        <div className="min-w-[190px] max-w-[320px] space-y-1.5">
+                                                            {latestHistory && <HistoryEntryCard entry={latestHistory} latest />}
+                                                            {!latestHistory && historyLogs.length > 0 && (
+                                                                <div className="whitespace-pre-wrap break-words rounded-lg border border-blue-100 bg-blue-50/60 px-2 py-1.5 text-[11px] leading-relaxed text-slate-700">
+                                                                    {historyLogs[historyLogs.length - 1]}
+                                                                </div>
+                                                            )}
+                                                            {(olderHistory.length > 0 || historyLogs.length > (latestHistory ? 0 : 1)) && (
                                                                 <details className="group/history">
                                                                     <summary className="cursor-pointer select-none text-[10px] font-semibold text-blue-600 hover:text-blue-800">
-                                                                        Xem {historyLogs.length - 1} lần chỉnh sửa trước
+                                                                        Xem {olderHistory.length + historyLogs.length - (latestHistory ? 0 : 1)} lịch sử trước / dữ liệu cũ
                                                                     </summary>
-                                                                    <div className="mt-2 max-h-52 space-y-1.5 overflow-y-auto custom-scrollbar">
-                                                                        {historyLogs.slice(0, -1).reverse().map((entry, i) => (
-                                                                            <div key={i} className="whitespace-pre-wrap break-words rounded-lg border border-slate-200 bg-white p-2 text-[11px] leading-relaxed text-slate-600">
+                                                                    <div className="mt-2 max-h-64 space-y-1.5 overflow-y-auto custom-scrollbar">
+                                                                        {olderHistory.map(entry => <HistoryEntryCard key={entry.id} entry={entry} />)}
+                                                                        {(latestHistory ? [...historyLogs].reverse() : historyLogs.slice(0, -1).reverse()).map((entry, i) => (
+                                                                            <div key={`legacy-${i}`} className="whitespace-pre-wrap break-words rounded-lg border border-amber-100 bg-amber-50/50 p-2 text-[11px] font-normal leading-relaxed text-slate-600">
+                                                                                <div className="mb-1 text-[10px] font-semibold text-amber-700">Lịch sử cũ (note)</div>
                                                                                 {entry}
                                                                             </div>
                                                                         ))}
@@ -645,7 +720,7 @@ export default function KpiTeamTable({
                                                             )}
                                                         </div>
                                                     ) : (
-                                                        <span className="italic text-slate-400">Chưa có lịch sử sau chốt.</span>
+                                                        <span className="italic text-slate-400">Chưa có lịch sử chỉnh sửa.</span>
                                                     )}
                                                 </td>
                                             </>

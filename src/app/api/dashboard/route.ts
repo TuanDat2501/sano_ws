@@ -103,6 +103,42 @@ export async function GET(req: Request) {
             return chartTemplate;
         };
 
+        // Phan loai bao cao KPI theo quy tac Task + Daily Report hien tai.
+        // Audio/PRJ: tien do. Video Render: EDIT. Thumbnail/YouTube: PUBLISH.
+        const getCountedJob = (log: any): string | null => {
+            if (String(log.action || '').toUpperCase() !== 'DAILY_REPORT') return null;
+            if (!log.task || log.task.isReject) return null;
+            const detail = String(log.details || '').toLowerCase();
+            if (detail.includes('gỡ/xóa') || detail.includes('go/xoa')) return null;
+            if (/prj thô|prj tho|project|dựng chính|dung chinh|audio|âm thanh|am thanh/.test(detail)) return null;
+            const category = String(log.jobCategory || '').toUpperCase();
+            // Log cu co the luu EDIT cho Thumbnail: khong tinh EDIT.
+            if (/thumbnail|thumb/.test(detail)) return category === 'PUBLISH' || !category ? 'PUBLISH' : null;
+            if (/video render/.test(detail)) return category === 'EDIT' || !category ? 'EDIT' : null;
+            if (/đã đăng|da dang|video đã đăng|video da dang/.test(detail)) return category === 'PUBLISH' || !category ? 'PUBLISH' : null;
+            if (/kịch bản|kich ban|bố cục|bo cuc/.test(detail)) return category === 'CONTENT' || !category ? 'CONTENT' : null;
+            if (/chuyển động|chuyen dong/.test(detail)) return category === 'ANIMATION' || !category ? 'ANIMATION' : null;
+            if (/gán thủ công|gan thu cong/.test(detail)) return category === 'MANUAL' ? 'MANUAL' : null;
+            // Khong suy doan tu jobCategory neu khong biet truong link: tranh tinh log cu sai.
+            return null;
+        };
+
+        const selectProductionLogs = (allLogs: any[]) => {
+            const seen = new Set<string>();
+            return [...allLogs]
+                .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
+                .filter(log => {
+                    const category = getCountedJob(log);
+                    if (!category) return false;
+                    const key = category === 'MANUAL'
+                        ? String(log.id)
+                        : `${log.userId}_${log.taskId}_${category}`;
+                    if (seen.has(key)) return false;
+                    seen.add(key);
+                    return true;
+                });
+        };
+
         // 🚀 HÀM TÍNH TOÁN KPI ĐỒNG BỘ 100% VỚI /api/kpi
         const calculateKpiForUser = (userLogs: any[], targetValue: number, targetDetailsRaw: any) => {
             // 1. Lọc bỏ các bài bị Reject
@@ -123,52 +159,23 @@ export async function GET(req: Request) {
             });
 
             const validUserLogs = userLogs.filter(log => {
-                if (String(log.action || "").toUpperCase() !== "DAILY_REPORT") return false;
-                if (log.task?.isReject) return false;
-
-                let currentJob = log.jobCategory;
-                if (!currentJob) {
-                    const txt = String(log.details || "").toLowerCase();
-                    if (txt.includes("gán thủ công")) currentJob = "MANUAL";
-                    else if (txt.includes("kịch bản") || txt.includes("bố cục")) currentJob = "CONTENT";
-                    else if (txt.includes("prj thô") || txt.includes("link project") || txt.includes("audio") || txt.includes("âm thanh") || txt.includes("video render")) currentJob = "EDIT";
-                    else if (txt.includes("chuyển động")) currentJob = "ANIMATION";
-                    else if (txt.includes("đã đăng") || txt.includes("thumbnail")) currentJob = "PUBLISH";
-                    else currentJob = "GENERAL";
-                }
-
-                if (rejectedTaskJobs.has(`${log.taskId}_${currentJob}`) || rejectedTaskJobs.has(`${log.taskId}_GENERAL`)) {
-                    return false;
-                }
+                const currentJob = getCountedJob(log);
+                if (!currentJob) return false;
+                if (rejectedTaskJobs.has(`${log.taskId}_${currentJob}`) ||
+                    rejectedTaskJobs.has(`${log.taskId}_GENERAL`)) return false;
                 return true;
             });
 
             const uniqueTasks = new Map<string, any>();
-
-            validUserLogs.forEach(log => {
-                if (!log.task) return;
-
-                let jobCategory = log.jobCategory;
-                if (!jobCategory) {
-                    const combinedText = String(log.details || "").toLowerCase();
-                    if (combinedText.includes("gán thủ công")) jobCategory = "MANUAL";
-                    else if (combinedText.includes("kịch bản") || combinedText.includes("bố cục")) jobCategory = "CONTENT";
-                    else if (combinedText.includes("prj thô") || combinedText.includes("link project") || combinedText.includes("audio") || combinedText.includes("âm thanh") || combinedText.includes("video render")) jobCategory = "EDIT";
-                    else if (combinedText.includes("chuyển động")) jobCategory = "ANIMATION";
-                    else if (combinedText.includes("đã đăng") || combinedText.includes("thumbnail")) jobCategory = "PUBLISH";
-                    else jobCategory = "GENERAL";
-                }
-
-                log.isCounted = false;
-
-                if (jobCategory && jobCategory !== 'GENERAL') {
-                    const uniqueKey = jobCategory === 'MANUAL' ? `${log.id}_MANUAL` : `${log.taskId}_${jobCategory}`;
-                    if (!uniqueTasks.has(uniqueKey)) {
-                        uniqueTasks.set(uniqueKey, log.task);
-                        log.isCounted = true;
-                    }
-                }
-            });
+            // Bao cao dau tien trong tuan dai dien cho Task/khau.
+            for (const log of [...validUserLogs].sort((a, b) =>
+                new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())) {
+                const jobCategory = getCountedJob(log);
+                if (!jobCategory) continue;
+                const uniqueKey = jobCategory === 'MANUAL'
+                    ? `${log.id}_MANUAL` : `${log.taskId}_${jobCategory}`;
+                if (!uniqueTasks.has(uniqueKey)) uniqueTasks.set(uniqueKey, log.task);
+            }
 
             let targetDetails: any[] = [];
             try {
@@ -293,14 +300,8 @@ export async function GET(req: Request) {
                 })
             ]);
 
-            const validLogs7Days: any[] = [];
-            managerLogs7DaysRaw.forEach((log: any) => {
-                if (new Date(log.createdAt) < sevenDaysAgo) return;
-                const actionStr = String(log.action || "").toUpperCase();
-                if (actionStr === "DAILY_REPORT") {
-                    validLogs7Days.push(log);
-                }
-            });
+            const validLogs7Days = selectProductionLogs(managerLogs7DaysRaw.filter((log: any) =>
+                new Date(log.createdAt) >= sevenDaysAgo));
 
             const logsThisWeek = validLogs7Days.filter(log => new Date(log.createdAt) >= startOfWeek && new Date(log.createdAt) <= endOfWeek);
             const rawLogsThisWeek = managerLogs7DaysRaw.filter((log: any) => new Date(log.createdAt) >= startOfWeek && new Date(log.createdAt) <= endOfWeek);
@@ -378,7 +379,7 @@ export async function GET(req: Request) {
                         userId: userId,
                         action: "DAILY_REPORT"
                     },
-                    select: { taskId: true, jobCategory: true, details: true }
+                    select: { id: true, taskId: true, jobCategory: true, details: true }
                 }),
                 prisma.taskLog.findMany({
                     where: {
@@ -406,31 +407,18 @@ export async function GET(req: Request) {
                 })
             ]);
 
-            const validLogs7Days: any[] = [];
-            myLogs7DaysRaw.forEach(log => {
-                if (new Date(log.createdAt) < sevenDaysAgo) return;
-                const actionStr = String(log.action || "").toUpperCase();
-                if (actionStr === "DAILY_REPORT") {
-                    validLogs7Days.push(log);
-                }
-            });
+            const validLogs7Days = selectProductionLogs(myLogs7DaysRaw.filter((log: any) =>
+                new Date(log.createdAt) >= sevenDaysAgo));
 
             const rawLogsThisWeek = myLogs7DaysRaw.filter(log => new Date(log.createdAt) >= startOfWeek && new Date(log.createdAt) <= endOfWeek);
             const kpiRes = calculateKpiForUser(rawLogsThisWeek, myKpiThisWeek?.targetValue || 0, myKpiThisWeek?.targetDetails);
 
-            const uniqueTasksAllTime = new Set();
+            const uniqueTasksAllTime = new Set<string>();
             myLogsAllTimeRaw.forEach((log: any) => {
-                let jobCat = log.jobCategory;
-                if (!jobCat) {
-                    const text = String(log.details || "").toLowerCase();
-                    if (text.includes("kịch bản") || text.includes("bố cục")) jobCat = "CONTENT";
-                    else if (text.includes("prj") || text.includes("âm thanh") || text.includes("audio") || text.includes("video render")) jobCat = "EDIT";
-                    else if (text.includes("đã đăng") || text.includes("thumbnail")) jobCat = "PUBLISH";
-                    else if (text.includes("chuyển động")) jobCat = "ANIMATION";
-                }
-                if (jobCat && jobCat !== 'GENERAL') {
-                    uniqueTasksAllTime.add(`${log.taskId}_${jobCat}`);
-                }
+                // Query chi lay DAILY_REPORT, khong co thong tin task: xet theo details + category.
+                const jobCat = getCountedJob({ ...log, action: 'DAILY_REPORT', task: { isReject: false } });
+                if (jobCat) uniqueTasksAllTime.add(jobCat === 'MANUAL'
+                    ? `MANUAL_${log.id || log.taskId}` : `${log.taskId}_${jobCat}`);
             });
 
             const chartDataArray = generateEmpty7DaysChart();
