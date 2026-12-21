@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth";
+import { TaskLogAction } from "@prisma/client";
 
 export const dynamic = "force-dynamic";
 
@@ -24,7 +25,14 @@ function dayBoundary(raw: string | null, isEnd: boolean): Date | null {
     return Number.isFinite(parsed.getTime()) && dateKeyVN(parsed) === day ? parsed : null;
 }
 
-const REJECT_ACTIONS = new Set(["REJECT_TASK", "REJECT_CONTENT", "REJECT_ANIMATION", "REJECT_EDIT"]);
+// Typed as Prisma enum values, rather than string[], for Prisma `action: { in: ... }`.
+const REJECT_ACTIONS: TaskLogAction[] = [
+    TaskLogAction.REJECT_TASK,
+    TaskLogAction.REJECT_CONTENT,
+    TaskLogAction.REJECT_ANIMATION,
+    TaskLogAction.REJECT_EDIT,
+];
+const REJECT_ACTION_SET: ReadonlySet<string> = new Set(REJECT_ACTIONS);
 
 function legacyProgressOnly(log: { jobCategory: string | null; details: string | null }): boolean {
     if (String(log.jobCategory || "").toUpperCase() !== "EDIT") return false;
@@ -39,7 +47,7 @@ function displayLink(log: any, task: any): { name: string; url: string } {
     const detail = String(log.details || "").toLowerCase();
     const title = task.title || "Task";
     const fallback = `/tasks?taskId=${encodeURIComponent(task.id)}`;
-    if (REJECT_ACTIONS.has(String(log.action || "").toUpperCase())) {
+    if (REJECT_ACTION_SET.has(String(log.action || "").toUpperCase())) {
         return { name: `[Làm lại] ${title}`, url: task.videoLink || task.roughProjectLink || task.animationLink || task.scriptLink || fallback };
     }
     const fields: Array<[string[], string, string]> = [
@@ -143,7 +151,7 @@ export async function GET(request: Request) {
         const rejected = new Set<string>();
         for (const log of rejectionLogs) {
             const action = String(log.action || "").toUpperCase();
-            if (!REJECT_ACTIONS.has(action)) continue;
+            if (!REJECT_ACTION_SET.has(action)) continue;
             let job = String(log.jobCategory || "").toUpperCase();
             if (!job || job === "GENERAL") {
                 job = action === "REJECT_CONTENT" ? "CONTENT" :
