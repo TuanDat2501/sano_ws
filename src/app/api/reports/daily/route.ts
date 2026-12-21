@@ -5,189 +5,200 @@ import { authOptions } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
+const ZONE = "Asia/Ho_Chi_Minh";
+const dateFormatter = new Intl.DateTimeFormat("en-GB", {
+    timeZone: ZONE, year: "numeric", month: "2-digit", day: "2-digit"
+});
+
+function dateKeyVN(date: Date): string {
+    const parts = dateFormatter.formatToParts(date);
+    const get = (type: string) => parts.find(p => p.type === type)?.value || "";
+    return `${get("year")}-${get("month")}-${get("day")}`;
+}
+
+// Boundaries are explicit UTC+7, regardless of the server's timezone.
+function dayBoundary(raw: string | null, isEnd: boolean): Date | null {
+    const day = raw || dateKeyVN(new Date());
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+    const parsed = new Date(`${day}T${isEnd ? "23:59:59.999" : "00:00:00.000"}+07:00`);
+    return Number.isFinite(parsed.getTime()) && dateKeyVN(parsed) === day ? parsed : null;
+}
+
+const REJECT_ACTIONS = new Set(["REJECT_TASK", "REJECT_CONTENT", "REJECT_ANIMATION", "REJECT_EDIT"]);
+
+function legacyProgressOnly(log: { jobCategory: string | null; details: string | null }): boolean {
+    if (String(log.jobCategory || "").toUpperCase() !== "EDIT") return false;
+    const details = String(log.details || "").toLowerCase();
+    // Old API generated DAILY_REPORT for these fields. They must not count as finished EDIT.
+    return details.includes("link audio") || details.includes("prj thô") ||
+        details.includes("project (dựng chính)") || details.includes("link project") ||
+        details.includes("prj chính") || details.includes("audio");
+}
+
+function displayLink(log: any, task: any): { name: string; url: string } {
+    const detail = String(log.details || "").toLowerCase();
+    const title = task.title || "Task";
+    const fallback = `/tasks?taskId=${encodeURIComponent(task.id)}`;
+    if (REJECT_ACTIONS.has(String(log.action || "").toUpperCase())) {
+        return { name: `[Làm lại] ${title}`, url: task.videoLink || task.roughProjectLink || task.animationLink || task.scriptLink || fallback };
+    }
+    const fields: Array<[string[], string, string]> = [
+        [["text eng"], "Text ENG", "englishScriptLink"],
+        [["audio"], "Audio", "audioLink"],
+        [["bố cục"], "Bố cục", "storyboardLink"],
+        [["thumbnail", "thumb"], "Thumb", "thumbnailLink"],
+        [["prj thô"], "PRJ Thô", "roughProjectLink"],
+        [["dựng chính", "link project", "prj chính"], "PRJ Chính", "linkProject"],
+        [["chuyển động"], "Chuyển động", "animationLink"],
+        [["video render"], "Video", "videoLink"],
+        [["đã đăng"], "Đã đăng", "publishLink"],
+        [["kịch bản"], "Kịch bản", "scriptLink"],
+    ];
+    for (const [terms, label, field] of fields) {
+        if (terms.some(term => detail.includes(term))) {
+            return { name: `[${label}] ${title}`, url: task[field] || fallback };
+        }
+    }
+    const category = String(log.jobCategory || "").toUpperCase();
+    const byCategory: Record<string, [string, string[]]> = {
+        CONTENT: ["Kịch bản", ["scriptLink", "storyboardLink"]],
+        EDIT: ["Video", ["videoLink"]],
+        ANIMATION: ["Chuyển động", ["animationLink"]],
+        PUBLISH: ["Đã đăng", ["publishLink", "thumbnailLink"]],
+    };
+    const match = byCategory[category];
+    if (match) {
+        const url = match[1].map(field => task[field]).find(Boolean) || fallback;
+        return { name: `[${match[0]}] ${title}`, url };
+    }
+    return { name: `[Cập nhật] ${title}`, url: fallback };
+}
+
+type LinkItem = { name: string; url: string; channelName: string; taskId: string };
+type DayReport = { hasReported: boolean; kpiCount: number; links: LinkItem[] };
+
 export async function GET(request: Request) {
     try {
         const session = await getServerSession(authOptions);
-        if (!session || !session.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+        if (!session?.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
         const currentUser = session.user as any;
-        
-        const hasPermission = currentUser.permissions?.includes("MENU_DAILY_REPORT") || 
-                              ["ADMIN", "BAN_GIAM_DOC"].includes(currentUser.role);
+        const hasPermission = currentUser.permissions?.includes("MENU_DAILY_REPORT") ||
+            ["ADMIN", "BAN_GIAM_DOC"].includes(currentUser.role);
+        if (!hasPermission) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
-        if (!hasPermission) {
-            return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-        }
-        
         const { searchParams } = new URL(request.url);
-        const startDateParam = searchParams.get("startDate");
-        const endDateParam = searchParams.get("endDate");
-        
-        const startDate = startDateParam ? new Date(startDateParam) : new Date();
-        startDate.setHours(0, 0, 0, 0);
-        
-        const endDate = endDateParam ? new Date(endDateParam) : new Date();
-        endDate.setHours(23, 59, 59, 999);
-        
-        // 1. Lấy danh sách nhân sự khối Sản xuất
-        const productionUsers = await prisma.user.findMany({
-            where: {
-                isActive: true,
-                team: { department: { name: { contains: "Sản xuất" } } }
-            },
-            select: {
-                id: true,
-                fullName: true,
-                avatarUrl: true,
-                team: { select: { name: true } },
-                role: true
-            }
-        });
+        const startDate = dayBoundary(searchParams.get("startDate"), false);
+        const endDate = dayBoundary(searchParams.get("endDate"), true);
+        if (!startDate || !endDate || startDate > endDate) {
+            return NextResponse.json({ error: "Khoảng ngày không hợp lệ (YYYY-MM-DD)" }, { status: 400 });
+        }
 
-        // 2. Lấy toàn bộ Log báo cáo trong dải thời gian
-        const dailyLogs = await prisma.taskLog.findMany({
+        const productionUsers = await prisma.user.findMany({
+            where: { isActive: true, team: { department: { name: { contains: "Sản xuất" } } } },
+            select: { id: true, fullName: true, avatarUrl: true, team: { select: { name: true } }, role: true }
+        });
+        const userIds = productionUsers.map(user => user.id);
+
+        // UPDATE_LINK remains visible in daily progress, but never contributes to kpiCount.
+        // Reject actions are used to exclude rejected submissions for the selected period.
+        const taskLogs = userIds.length ? await prisma.taskLog.findMany({
             where: {
+                userId: { in: userIds },
                 createdAt: { gte: startDate, lte: endDate },
-                action: 'DAILY_REPORT' // 🚀 Chỉ định chính xác 1 action này
+                action: { in: ["DAILY_REPORT", "UPDATE_LINK", ...REJECT_ACTIONS] }
             },
             include: {
-                task: {
-                    select: {
-                        id: true,
-                        title: true,
-                        linkContent: true,
-                        scriptLink: true,
-                        englishScriptLink: true,
-                        storyboardLink: true,
-                        audioLink: true,
-                        thumbnailLink: true,
-                        videoLink: true,
-                        publishLink: true,
-                        linkProject: true, 
-                        roughProjectLink: true,
-                        animationLink: true,
-                        channel: { select: { name: true } }
-                    }
-                }
+                task: { select: {
+                    id: true, title: true, isReject: true, linkContent: true, scriptLink: true,
+                    englishScriptLink: true, storyboardLink: true, audioLink: true,
+                    thumbnailLink: true, videoLink: true, publishLink: true,
+                    linkProject: true, roughProjectLink: true, animationLink: true,
+                    channel: { select: { name: true } }
+                } }
             },
-            orderBy: {
-                createdAt: 'asc'
+            orderBy: { createdAt: "asc" }
+        }) : [];
+
+        const logsByUser = new Map<string, typeof taskLogs>();
+        for (const log of taskLogs) {
+            const list = logsByUser.get(log.userId) || [];
+            list.push(log);
+            logsByUser.set(log.userId, list);
+        }
+
+        // Reject may be issued by a manager who is NOT part of productionUsers.
+        // Query rejects for the displayed Tasks, regardless of the actor's userId.
+        const taskIds = [...new Set(taskLogs.map(log => log.taskId))];
+        const rejectionLogs = taskIds.length ? await prisma.taskLog.findMany({
+            where: {
+                taskId: { in: taskIds },
+                createdAt: { gte: startDate, lte: endDate },
+                action: { in: [...REJECT_ACTIONS] }
+            },
+            select: { taskId: true, jobCategory: true, action: true }
+        }) : [];
+
+        // Match existing /api/kpi behavior: reject a task/job reported in this period.
+        const rejected = new Set<string>();
+        for (const log of rejectionLogs) {
+            const action = String(log.action || "").toUpperCase();
+            if (!REJECT_ACTIONS.has(action)) continue;
+            let job = String(log.jobCategory || "").toUpperCase();
+            if (!job || job === "GENERAL") {
+                job = action === "REJECT_CONTENT" ? "CONTENT" :
+                    action === "REJECT_ANIMATION" ? "ANIMATION" :
+                    action === "REJECT_EDIT" ? "EDIT" : "GENERAL";
             }
-        });
+            rejected.add(`${log.taskId}_${job}`);
+        }
 
-        // 3. Xử lý và phân cụm dữ liệu theo Từng User -> Từng Ngày
         const reportData = productionUsers.map(user => {
-            const userLogs = dailyLogs.filter(log => log.userId === user.id);
-            // ĐÃ SỬA: Thêm kpiCount?: number vào định nghĩa kiểu dữ liệu
-            const dailyReports: Record<string, { hasReported: boolean, kpiCount?: number, links: { name: string, url: string, channelName: string, taskId: string }[] }> = {};
-            // Đếm theo dữ liệu TaskLog gốc, không suy luận khâu từ tiêu đề/link.
+            const dailyReports: Record<string, DayReport> = {};
             const countedJobsByDay = new Map<string, Set<string>>();
-            
-            userLogs.forEach(log => {
-                const detail = log.details || "";
-                
-                if (detail.includes("gỡ/xóa")) return;
+            const seenLinksByDay = new Map<string, Set<string>>();
 
-                const offset = log.createdAt.getTimezoneOffset() * 60000;
-                const localISOTime = new Date(log.createdAt.getTime() - offset).toISOString().split('T')[0];
-                const dateKey = localISOTime;
+            for (const log of logsByUser.get(user.id) || []) {
+                const task = log.task;
+                if (!task || String(log.details || "").includes("gỡ/xóa")) continue;
 
-                if (!dailyReports[dateKey]) {
-                    dailyReports[dateKey] = { hasReported: true, links: [] };
-                }
+                const date = dateKeyVN(log.createdAt);
+                if (!dailyReports[date]) dailyReports[date] = { hasReported: true, kpiCount: 0, links: [] };
 
-                const t = log.task;
-                if (!t) return;
-
-                // Mỗi Task + khâu công việc được tính một lần trong ngày.
-                // Các lần cập nhật PRJ và Video của cùng một task EDIT chỉ tính 1.
-                // Một task có cả EDIT và ANIMATION sẽ tính 2 khâu riêng biệt.
                 const category = String(log.jobCategory || "").toUpperCase();
-                if (["CONTENT", "EDIT", "ANIMATION", "PUBLISH"].includes(category)) {
-                    if (!countedJobsByDay.has(dateKey)) countedJobsByDay.set(dateKey, new Set());
-                    countedJobsByDay.get(dateKey)!.add(`${t.id}_${category}`);
+                const isCounted = log.action === "DAILY_REPORT" &&
+                    ["CONTENT", "EDIT", "ANIMATION", "PUBLISH"].includes(category) &&
+                    !legacyProgressOnly(log) && !task.isReject &&
+                    !rejected.has(`${task.id}_${category}`) && !rejected.has(`${task.id}_GENERAL`);
+
+                if (isCounted) {
+                    if (!countedJobsByDay.has(date)) countedJobsByDay.set(date, new Set());
+                    countedJobsByDay.get(date)!.add(`${task.id}_${category}`);
                 }
 
-                const channelName = t.channel?.name || "Chưa chọn kênh";
-
-                const isRejectAction = ['REJECT_TASK', 'REJECT_CONTENT', 'REJECT_ANIMATION', 'REJECT_EDIT'].includes(log.action);
-
-                if (log.action === 'DAILY_REPORT' || log.action === 'UPDATE_LINK' || isRejectAction) {
-                    let linkName = "";
-                    let linkUrl:any = "";
-
-                    // Nếu là hành động Reject, luôn lấy toàn bộ link đang có trong task để trưởng nhóm/nhân sự check
-                    if (isRejectAction) {
-                        linkName = `[Làm lại] ${t.title}`;
-                        linkUrl = t.videoLink || t.roughProjectLink || t.animationLink || t.scriptLink || `/tasks?taskId=${t.id}`;
-                    }
-                    // Nếu là Báo cáo bình thường (Logic cũ)
-                    else {
-                        // KIỂM TRA THEO TỪ KHÓA TRONG DETAILS TRƯỚC
-                        if (detail.includes("Text ENG")) { linkName = `[Text ENG] ${t.title}`; linkUrl = t.englishScriptLink; }
-                        else if (detail.includes("Audio")) { linkName = `[Audio] ${t.title}`; linkUrl = t.audioLink; }
-                        else if (detail.includes("Bố Cục")) { linkName = `[Bố cục] ${t.title}`; linkUrl = t.storyboardLink; }
-                        else if (detail.includes("Thumb") || detail.includes("Thumbnail")) { linkName = `[Thumb] ${t.title}`; linkUrl = t.thumbnailLink; }
-                        else if (detail.includes("PRJ Thô")) { linkName = `[PRJ Thô] ${t.title}`; linkUrl = t.roughProjectLink; }
-                        else if (detail.includes("Dựng Chính") || detail.includes("Project")) { linkName = `[PRJ Chính] ${t.title}`; linkUrl = t.linkProject; }
-                        else if (detail.includes("Chuyển Động")) { linkName = `[Chuyển động] ${t.title}`; linkUrl = t.animationLink; }
-                        else if (detail.includes("Video Render")) { linkName = `[Video] ${t.title}`; linkUrl = t.videoLink; }
-                        else if (detail.includes("Đã Đăng")) { linkName = `[Đã đăng] ${t.title}`; linkUrl = t.publishLink; }
-                        else if (detail.includes("Kịch Bản")) { linkName = `[Kịch bản] ${t.title}`; linkUrl = t.scriptLink; }
-                        
-                        // NẾU KHÔNG CÓ TỪ KHÓA NÀO, LẤY THEO TRƯỜNG JOBCATEGORY ĐỂ LÀM MỐC
-                        else if (log.jobCategory === 'CONTENT') { linkName = `[Kịch bản] ${t.title}`; linkUrl = t.scriptLink || t.storyboardLink || t.videoLink; }
-                        else if (log.jobCategory === 'EDIT') { linkName = `[Video] ${t.title}`; linkUrl = t.videoLink || t.roughProjectLink || t.audioLink; }
-                        else if (log.jobCategory === 'ANIMATION') { linkName = `[Chuyển động] ${t.title}`; linkUrl = t.animationLink || t.videoLink; }
-                        else if (log.jobCategory === 'PUBLISH') { linkName = `[Đã đăng] ${t.title}`; linkUrl = t.publishLink || t.thumbnailLink; }
-                        
-                        // CÁC TRƯỜNG HỢP CÒN LẠI
-                        else if (detail.includes("trạng thái") || detail.includes("ghi chú")) { linkName = `[Ghi chú] ${t.title}`; linkUrl = `/tasks?taskId=${t.id}`; }
-                        else if (detail.includes("Nguồn")) { linkName = `[Nguồn] ${t.title}`; linkUrl = t.linkContent; }
-                        else { linkName = `[Cập nhật] ${t.title}`; linkUrl = `/tasks?taskId=${t.id}`; } 
-                    }
-
-                    if (!linkUrl || linkUrl.trim() === "") {
-                        linkUrl = `/tasks?taskId=${t.id}`;
-                    }
-
-                    dailyReports[dateKey].links.push({ name: linkName, url: linkUrl, channelName, taskId: t.id });
-                } else {
-                    let linkName = "";
-                    let linkUrl:any = "";
-                    
-                    if (log.action === 'SUBMIT_SCRIPT') { linkName = `[Kịch bản] ${t.title}`; linkUrl = t.scriptLink; }
-                    else if (log.action === 'SUBMIT_VIDEO') { linkName = `[Video] ${t.title}`; linkUrl = t.videoLink; }
-                    else if (log.action === 'PUBLISH_VIDEO') { linkName = `[Đã đăng] ${t.title}`; linkUrl = t.publishLink; }
-
-                    if (linkName) {
-                        if (!linkUrl || linkUrl.trim() === "") linkUrl = `/tasks?taskId=${t.id}`;
-                        dailyReports[dateKey].links.push({ name: linkName, url: linkUrl, channelName, taskId: t.id });
-                    }
+                const { name, url } = displayLink(log, task);
+                const link: LinkItem = {
+                    name, url, channelName: task.channel?.name || "Chưa chọn kênh", taskId: task.id
+                };
+                const fingerprint = JSON.stringify(link);
+                if (!seenLinksByDay.has(date)) seenLinksByDay.set(date, new Set());
+                if (!seenLinksByDay.get(date)!.has(fingerprint)) {
+                    dailyReports[date].links.push(link);
+                    seenLinksByDay.get(date)!.add(fingerprint);
                 }
-            });
+            }
 
-            Object.keys(dailyReports).forEach(dateKey => {
-                // Vẫn lọc trùng link để trả về chi tiết khi click vào xem
-                const uniqueLinks = Array.from(new Set(dailyReports[dateKey].links.map(l => JSON.stringify(l)))).map(l => JSON.parse(l));
-                dailyReports[dateKey].links = uniqueLinks;
-
-                // Số KPI dựa vào (taskId, jobCategory) của log, không dựa vào link.name.
-                dailyReports[dateKey].kpiCount = countedJobsByDay.get(dateKey)?.size ?? 0;
-            });
-
+            for (const [date, report] of Object.entries(dailyReports)) {
+                report.kpiCount = countedJobsByDay.get(date)?.size || 0;
+            }
             return {
-                id: user.id,
-                fullName: user.fullName,
-                role: user.role,
-                teamName: user.team?.name || "N/A",
-                avatarUrl: user.avatarUrl,
-                dailyReports: dailyReports
+                id: user.id, fullName: user.fullName, role: user.role,
+                teamName: user.team?.name || "N/A", avatarUrl: user.avatarUrl,
+                dailyReports
             };
         });
 
         return NextResponse.json(reportData, { status: 200 });
-
     } catch (error) {
         console.error(">>> [DAILY REPORT ERROR]:", error);
         return NextResponse.json({ error: "Server Error" }, { status: 500 });
