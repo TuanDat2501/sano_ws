@@ -253,75 +253,67 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
             const isAnimatorAssigned = checkAssignment('ANIMATOR');
             const isPublisherAssigned = checkAssignment('PUBLISHER');
 
-            // Link nguồn/phục vụ sản xuất chỉ là tiến độ, không phải sản phẩm EDIT hoàn thành.
-            // Không xóa DAILY_REPORT cũ khi một trường link được sửa: cần bảo toàn lịch sử KPI.
-            const progressOnlyEditFields = new Set([
-                'audioLink', 'roughProjectLink', 'linkProject'
-            ]);
-
-            // Khử trùng KPI EDIT giữa nhiều lần thay Video Render, kể cả khác tuần.
-            // Chỉ nhận báo cáo Video Render trước đó; không dùng log Project/Audio cũ
-            // để khóa báo cáo hoàn thành hợp lệ của những Task được tạo trước bản sửa.
-            const previousEditRenderReport = await tx.taskLog.findFirst({
+            // QUY TẮC GHI KPI THỐNG NHẤT VỚI DAILY REPORT:
+            // - CONTENT: scriptLink / storyboardLink
+            // - EDIT: videoLink (Video Render) duy nhất
+            // - ANIMATION: animationLink
+            // - PUBLISH: thumbnailLink HOẶC publishLink, chỉ một lần cho mỗi Task/người/khâu.
+            // - Audio, PRJ thô, PRJ chính: UPDATE_LINK (chỉ tiến độ).
+            // Giữ nguyên TaskLog lịch sử; không xóa báo cáo đã ghi nhận.
+            // Log PUBLISH cũ từ Thumbnail vẫn được tính khi xác định đã nộp;
+            // log EDIT cũ từ Thumbnail không khóa Video Render.
+            const previousCompletionLogs = await tx.taskLog.findMany({
                 where: {
                     taskId,
                     userId,
                     action: 'DAILY_REPORT',
-                    jobCategory: 'EDIT',
-                    details: { contains: 'Video Render' }
+                    jobCategory: { in: ['EDIT', 'PUBLISH'] }
                 },
-                select: { id: true }
+                select: { jobCategory: true, details: true }
             });
-            let hasEditRenderReport = Boolean(previousEditRenderReport);
+            const reportedCompletions = new Set<string>();
+            for (const log of previousCompletionLogs) {
+                const detail = String(log.details || '').toLowerCase();
+                if (log.jobCategory === 'EDIT' && detail.includes('video render')) {
+                    reportedCompletions.add('EDIT');
+                }
+                if (log.jobCategory === 'PUBLISH' && (detail.includes('đã đăng') || detail.includes('publishlink') || detail.includes('thumbnail') || detail.includes('thumb'))) {
+                    reportedCompletions.add('PUBLISH');
+                }
+            }
 
             const addLinkLog = (fieldName: string, label: string) => {
+                // Chỉ tạo log khi dữ liệu thực sự thay đổi.
                 if (body[fieldName] === undefined || body[fieldName] === (oldTask as any)[fieldName]) return;
 
                 const newValue = body[fieldName];
                 const hasValue = typeof newValue === 'string' && newValue.trim() !== '';
+                const currentIsReject = rawBody.isReject !== undefined
+                    ? Boolean(rawBody.isReject)
+                    : oldTask.isReject;
                 let actionType: 'UPDATE_LINK' | 'DAILY_REPORT' = 'UPDATE_LINK';
                 let logCategory: 'CONTENT' | 'EDIT' | 'ANIMATION' | 'PUBLISH' | 'GENERAL' = 'GENERAL';
 
-                if (hasValue) {
-                    const isContentField = ['scriptLink', 'storyboardLink'].includes(fieldName);
-                    const isEditCompletedField = fieldName === 'videoLink';
-                    const isAnimField = fieldName === 'animationLink';
-                    const isPublishField = ['thumbnailLink', 'publishLink'].includes(fieldName);
-                    const currentIsReject = rawBody.isReject !== undefined
-                        ? Boolean(rawBody.isReject)
-                        : oldTask.isReject;
-
-                    if (!currentIsReject) {
-                        if (isContentField && isContentAssigned) {
-                            actionType = 'DAILY_REPORT';
-                            logCategory = 'CONTENT';
-                        } else if (isEditCompletedField && isEditorAssigned && !hasEditRenderReport) {
-                            actionType = 'DAILY_REPORT';
-                            logCategory = 'EDIT';
-                            hasEditRenderReport = true;
-                        } else if (isAnimField && isAnimatorAssigned) {
-                            actionType = 'DAILY_REPORT';
-                            logCategory = 'ANIMATION';
-                        } else if (isPublishField) {
-                            if (isPublisherAssigned) {
-                                actionType = 'DAILY_REPORT';
-                                logCategory = 'PUBLISH';
-                            } else if (fieldName === 'thumbnailLink' && isEditorAssigned) {
-                                // Giữ quy tắc Thumbnail của hệ thống cũ; xử lý riêng nếu muốn thay đổi.
-                                actionType = 'DAILY_REPORT';
-                                logCategory = 'EDIT';
-                            }
-                        }
+                if (hasValue && !currentIsReject) {
+                    if (['scriptLink', 'storyboardLink'].includes(fieldName) && isContentAssigned) {
+                        actionType = 'DAILY_REPORT';
+                        logCategory = 'CONTENT';
+                    } else if (fieldName === 'videoLink' && isEditorAssigned && !reportedCompletions.has('EDIT')) {
+                        actionType = 'DAILY_REPORT';
+                        logCategory = 'EDIT';
+                        reportedCompletions.add('EDIT');
+                    } else if (fieldName === 'animationLink' && isAnimatorAssigned) {
+                        actionType = 'DAILY_REPORT';
+                        logCategory = 'ANIMATION';
+                    } else if (['thumbnailLink', 'publishLink'].includes(fieldName) && isPublisherAssigned && !reportedCompletions.has('PUBLISH')) {
+                        actionType = 'DAILY_REPORT';
+                        logCategory = 'PUBLISH';
+                        reportedCompletions.add('PUBLISH');
                     }
                 }
 
-                // Các trường Audio/Project chỉ tạo UPDATE_LINK, không được hủy KPI cũ.
-                // Video Render tạo KPI một lần; thay link sau đó chỉ ghi nhận tiến độ.
-                if (progressOnlyEditFields.has(fieldName)) {
-                    actionType = 'UPDATE_LINK';
-                    logCategory = 'GENERAL';
-                }
-
+                // Audio và Project chỉ UPDATE_LINK; Thumbnail thuộc PUBLISH (nếu đủ điều kiện);
+                // người dùng vẫn xem được trong lịch sử cập nhật tiến độ của Task.
                 logsToCreate.push({
                     action: actionType,
                     details: hasValue

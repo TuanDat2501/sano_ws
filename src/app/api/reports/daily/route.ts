@@ -35,12 +35,15 @@ const REJECT_ACTIONS: TaskLogAction[] = [
 const REJECT_ACTION_SET: ReadonlySet<string> = new Set(REJECT_ACTIONS);
 
 function legacyProgressOnly(log: { jobCategory: string | null; details: string | null }): boolean {
-    if (String(log.jobCategory || "").toUpperCase() !== "EDIT") return false;
+    const job = String(log.jobCategory || "").toUpperCase();
     const details = String(log.details || "").toLowerCase();
-    // Old API generated DAILY_REPORT for these fields. They must not count as finished EDIT.
-    return details.includes("link audio") || details.includes("prj thô") ||
-        details.includes("project (dựng chính)") || details.includes("link project") ||
-        details.includes("prj chính") || details.includes("audio");
+    // Cùng quy tắc với API PATCH Task: EDIT chỉ hoàn thành khi nộp Video Render,
+    // PUBLISH hoàn thành khi nộp Thumbnail HOẶC Link Video Đã Đăng (YT).
+    // Không coi DAILY_REPORT cũ từ Audio/PRJ là sản phẩm hoàn thành.
+    // Thumbnail thuộc PUBLISH; Thumbnail bị ghi nhầm EDIT trước đây không tính EDIT.
+    if (job === "EDIT") return !details.includes("video render");
+    if (job === "PUBLISH") return !(details.includes("đã đăng") || details.includes("publishlink") || details.includes("thumbnail") || details.includes("thumb"));
+    return false;
 }
 
 function displayLink(log: any, task: any): { name: string; url: string } {
@@ -72,7 +75,7 @@ function displayLink(log: any, task: any): { name: string; url: string } {
         CONTENT: ["Kịch bản", ["scriptLink", "storyboardLink"]],
         EDIT: ["Video", ["videoLink"]],
         ANIMATION: ["Chuyển động", ["animationLink"]],
-        PUBLISH: ["Đã đăng", ["publishLink", "thumbnailLink"]],
+        PUBLISH: ["Đã đăng / Thumbnail", ["thumbnailLink", "publishLink"]],
     };
     const match = byCategory[category];
     if (match) {
@@ -108,7 +111,8 @@ export async function GET(request: Request) {
         });
         const userIds = productionUsers.map(user => user.id);
 
-        // UPDATE_LINK remains visible in daily progress, but never contributes to kpiCount.
+        // UPDATE_LINK is fetched only for compatibility and auditing; it must not
+        // appear as a submitted product in Daily Report.
         // Reject actions are used to exclude rejected submissions for the selected period.
         const taskLogs = userIds.length ? await prisma.taskLog.findMany({
             where: {
@@ -170,13 +174,19 @@ export async function GET(request: Request) {
                 const task = log.task;
                 if (!task || String(log.details || "").includes("gỡ/xóa")) continue;
 
+                // Daily Report = sản phẩm đã nộp, không phải nhật ký dán link tiến độ.
+                // Loại UPDATE_LINK (Audio/Project...) và các DAILY_REPORT cũ do
+                // API trước đây từng tạo sai cho Audio / PRJ thô / PRJ chính.
+                // Thumbnail PUBLISH là sản phẩm hợp lệ, không bị lọc.
+                if (log.action !== TaskLogAction.DAILY_REPORT || legacyProgressOnly(log)) continue;
+
                 const date = dateKeyVN(log.createdAt);
                 if (!dailyReports[date]) dailyReports[date] = { hasReported: true, kpiCount: 0, links: [] };
 
                 const category = String(log.jobCategory || "").toUpperCase();
                 const isCounted = log.action === "DAILY_REPORT" &&
                     ["CONTENT", "EDIT", "ANIMATION", "PUBLISH"].includes(category) &&
-                    !legacyProgressOnly(log) && !task.isReject &&
+                    !task.isReject &&
                     !rejected.has(`${task.id}_${category}`) && !rejected.has(`${task.id}_GENERAL`);
 
                 if (isCounted) {
