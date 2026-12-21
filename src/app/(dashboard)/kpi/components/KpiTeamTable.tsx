@@ -101,7 +101,8 @@ const summarizeHistoryChanges = (changes: string[]): string[] => {
     });
 };
 
-// Chỉ ẩn CREATED khi đang xem chính tuần hiện tại và hôm nay là thứ Hai (giờ Việt Nam).
+// Chỉ ẩn CREATED trong thứ Hai của tuần hiện tại SAU KHI kỳ KPI đã từng được chốt.
+// Toàn bộ lịch sử chỉ được hiển thị khi kỳ KPI đã từng được chốt.
 // Không xóa hoặc chỉnh sửa bản ghi lịch sử trong database.
 const hideCreatedForCurrentMonday = (year: number, month: number, week: number) => {
     if (week < 1 || week > 5) return false;
@@ -667,7 +668,11 @@ export default function KpiTeamTable({
                                 const { manualNote, historyStr, historyLogs } = processLogs(user.note);
                                 // API /api/kpi trả kpiHistory từ bảng KpiChangeHistory (mới nhất trước).
                                 // Không còn lấy lịch sử chuẩn từ WeeklyKPI.note.
-                                const hideCreated = hideCreatedForCurrentMonday(Number(year), Number(month), Number(week));
+                                // Chưa chốt lần đầu: ẩn TOÀN BỘ lịch sử trên UI (không xóa DB).
+                                // Đã từng chốt rồi mở khóa: vẫn hiển thị lịch sử.
+                                const canShowHistory = Boolean(user.isLocked || user.hasBeenLocked);
+                                const hideCreated = canShowHistory
+                                    && hideCreatedForCurrentMonday(Number(year), Number(month), Number(week));
                                 const kpiHistory: KpiHistoryEntry[] = (Array.isArray(user.kpiHistory) ? user.kpiHistory : [])
                                     .filter((h: any) => h && typeof h === "object" && !(hideCreated && h.action === "CREATED"))
                                     .sort((a: KpiHistoryEntry, b: KpiHistoryEntry) =>
@@ -770,7 +775,9 @@ export default function KpiTeamTable({
 
                                                 {/* Lịch sử từ KpiChangeHistory; giữ khả năng xem note lịch sử cũ trước migration. */}
                                                 <td className="border border-slate-200 p-2 text-[11px] font-medium align-middle bg-inherit" onClick={e => e.stopPropagation()}>
-                                                    {latestHistory || historyLogs.length > 0 ? (
+                                                    {!canShowHistory ? (
+                                                        <span className="italic text-slate-400">Chưa chốt KPI.</span>
+                                                    ) : latestHistory || historyLogs.length > 0 ? (
                                                         <div className="min-w-[175px] max-w-[280px] space-y-1">
                                                             {latestHistory && <HistoryEntryCard entry={latestHistory} latest />}
                                                             {!latestHistory && historyLogs.length > 0 && (

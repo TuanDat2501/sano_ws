@@ -288,7 +288,27 @@ export default function KpiDashboard() {
                 if (!res.ok) throw new Error(`Không thể tải KPI tuần ${w} (HTTP ${res.status})`);
                 return res.json();
             });
-            const weeksData = await Promise.all(weekPromises);
+            const adjustmentPromises = weeksToExport.map(async w => {
+                const res = await fetch(`/api/kpi/adjustments?teamId=${encodeURIComponent(String(queryTeamId || "ALL"))}&year=${selectedYear}&month=${selectedMonth}&week=${w}`);
+                if (!res.ok) throw new Error(`Không thể tải điều chỉnh tuần ${w} (HTTP ${res.status})`);
+                return res.json();
+            });
+            const [weeksData, adjustmentsData] = await Promise.all([
+                Promise.all(weekPromises), Promise.all(adjustmentPromises)
+            ]);
+            const adjustmentByWeek = new Map<number, Map<string, any>>();
+            adjustmentsData.forEach((data: any, index: number) => {
+                adjustmentByWeek.set(weeksToExport[index], new Map(
+                    (data.adjustments || []).map((entry: any) => [entry.userId, entry])
+                ));
+            });
+            const getTargetKey = (channelName: string, jobCategory: string, duration: number, isRework: boolean) =>
+                JSON.stringify([
+                    String(channelName || "Khác").trim().replace(/\s+/g, " ").toLocaleLowerCase("vi"),
+                    jobCategory,
+                    Number(duration) || 0,
+                    jobCategory === "PUBLISH" ? false : Boolean(isRework)
+                ]);
 
             const userMap = new Map();
 
@@ -311,6 +331,11 @@ export default function KpiDashboard() {
 
                     const uData = userMap.get(userKpi.userId);
                     uData.weeks[w] = userKpi;
+                    const userAdjustment = adjustmentByWeek.get(w)?.get(userKpi.userId);
+                    if (userAdjustment) {
+                        if (!uData.adjustments) uData.adjustments = {};
+                        uData.adjustments[w] = userAdjustment;
+                    }
                     
                     if (userKpi.note && userKpi.note.trim() !== "") {
                         uData.userNote = userKpi.note;
@@ -323,7 +348,7 @@ export default function KpiDashboard() {
                             const safeRework = safeJobCategory === 'PUBLISH' ? false : Boolean(td.isRework);
                             const safeChannelName = td.channelName || "Khác";
 
-                            const tKey = `${safeChannelName}_${safeJobCategory}_${safeDuration}_${safeRework}`;
+                            const tKey = getTargetKey(safeChannelName, safeJobCategory, safeDuration, safeRework);
                             if (!uData.targets.has(tKey)) {
                                 uData.targets.set(tKey, {
                                     channelName: safeChannelName,
@@ -338,12 +363,18 @@ export default function KpiDashboard() {
                     if (userKpi.logs && userKpi.logs.length > 0) {
                         userKpi.logs.forEach((log: any) => {
                             if (log.isCounted && log.task) {
-                                const safeDuration = getActualLogMinutes(log);
                                 const safeJobCategory = getLogJobCategory(log);
+                                const actualDuration = getActualLogMinutes(log);
+                                const matchedTarget = userKpi.targetDetails?.find((td: any) =>
+                                    (td.channelName || "Khác") === (log.task.channel?.name || "Khác") &&
+                                    normalizeJob(td.jobCategory || td.job || "GENERAL") === safeJobCategory &&
+                                    (safeJobCategory === "PUBLISH" || Boolean(td.isRework) === Boolean(log.task.isRework))
+                                );
+                                const safeDuration = matchedTarget ? Number(matchedTarget.duration) || 0 : actualDuration;
                                 const safeRework = safeJobCategory === 'PUBLISH' ? false : Boolean(log.task.isRework);
                                 const safeChannelName = log.task.channel?.name || "Khác";
 
-                                const tKey = `${safeChannelName}_${safeJobCategory}_${safeDuration}_${safeRework}`;
+                                const tKey = getTargetKey(safeChannelName, safeJobCategory, safeDuration, safeRework);
                                 if (!uData.targets.has(tKey)) {
                                     uData.targets.set(tKey, {
                                         channelName: safeChannelName,
@@ -358,6 +389,24 @@ export default function KpiDashboard() {
                 });
             });
 
+            // Bổ sung các dòng chỉ tiêu đã tồn tại ở lần chốt đầu tiên nhưng nay bị xóa.
+            // Giữ các dòng này để Excel hiển thị điều chỉnh âm, không làm mất dấu vết.
+            userMap.forEach((uData: any) => {
+                Object.values(uData.adjustments || {}).forEach((adj: any) => {
+                    (adj.lines || []).forEach((line: any) => {
+                        const job = normalizeJob(line.jobCategory);
+                        const key = getTargetKey(line.channelName, job, Number(line.duration) || 0, Boolean(line.isRework));
+                        if (!uData.targets.has(key)) {
+                            uData.targets.set(key, {
+                                channelName: line.channelName, jobCategory: job,
+                                duration: Number(line.duration) || 0,
+                                isRework: job === "PUBLISH" ? false : Boolean(line.isRework)
+                            });
+                        }
+                    });
+                });
+            });
+
             const users = Array.from(userMap.values());
 
             if (users.length === 0) {
@@ -367,8 +416,16 @@ export default function KpiDashboard() {
             }
 
             users.forEach(u => {
-                if (u.targets.size === 0) {
-                    u.targets.set('Chung_GENERAL_0_false', { channelName: 'Chung', jobCategory: 'GENERAL', duration: 0, isRework: false });
+                // Một tuần không có targetDetails vẫn cần một dòng tổng, ngay cả khi
+                // các tuần khác trong tháng có target chi tiết.
+                const needsGeneral = u.targets.size === 0 || weeksToExport.some(w =>
+                    !u.weeks[w]?.targetDetails?.length
+                );
+                if (needsGeneral) {
+                    const key = getTargetKey('Chung', 'GENERAL', 0, false);
+                    if (!u.targets.has(key)) {
+                        u.targets.set(key, { channelName: 'Chung', jobCategory: 'GENERAL', duration: 0, isRework: false });
+                    }
                 }
             });
 
@@ -543,6 +600,7 @@ export default function KpiDashboard() {
             users.splice(0, users.length, ...sortedUsers);
 
             const workbook = new ExcelJS.Workbook();
+            workbook.calcProperties.fullCalcOnLoad = true;
             const ws = workbook.addWorksheet(`KPI_Thang_${selectedMonth}`);
 
             const noteRow = ws.addRow(['', 'Ghi chú:', 'Màu đậm là không làm']);
@@ -563,9 +621,11 @@ export default function KpiDashboard() {
             for (let i = 1; i <= weeksToExport.length; i++) {
                 cols.push({ width: 15 }); // 6. Khâu (Job)
                 cols.push({ width: 12 }); // 7. Phút
-                cols.push({ width: 12 }); // 8. KPI Giao
-                cols.push({ width: 12 }); // 9. KPI Hoàn thành
-                cols.push({ width: 12 }); // 10. %
+                cols.push({ width: 12 }); // 8. KPI tại chốt đầu
+                cols.push({ width: 12 }); // 9. Điều chỉnh trong tuần
+                cols.push({ width: 12 }); // 10. KPI sau điều chỉnh
+                cols.push({ width: 12 }); // 11. KPI Hoàn thành
+                cols.push({ width: 12 }); // 12. %
             }
             cols.push({ width: 18 }); // CỘT % TRUNG BÌNH THÁNG
             cols.push({ width: 35 }); // CỘT GHI CHÚ
@@ -582,8 +642,8 @@ export default function KpiDashboard() {
 
             for (let i = 0; i < weeksToExport.length; i++) {
                 const w = weeksToExport[i];
-                const startCol = 5 + (i * 5) + 1;
-                const endCol = startCol + 4;
+                const startCol = 5 + (i * 7) + 1;
+                const endCol = startCol + 6;
 
                 ws.mergeCells(2, startCol, 2, endCol);
                 const weekCell = ws.getCell(2, startCol);
@@ -598,7 +658,7 @@ export default function KpiDashboard() {
                 weekCell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
             }
 
-            const monthPercentColIndex = 5 + (weeksToExport.length * 5) + 1;
+            const monthPercentColIndex = 5 + (weeksToExport.length * 7) + 1;
             const finalColIndex = monthPercentColIndex + 1;
 
             const noteHeaderCell = ws.getCell(2, finalColIndex);
@@ -609,7 +669,7 @@ export default function KpiDashboard() {
 
             const headers = ['STT', 'TEAM', 'HỌ TÊN NHÂN SỰ', 'CÔNG VIỆC', 'KÊNH PHỤ TRÁCH'];
             for (let i = 0; i < weeksToExport.length; i++) {
-                headers.push('Khâu (Job)', 'Thời lượng video (phút)', 'KPI được giao/Tuần', 'KPI hoàn thành/Tuần', 'Mức độ hoàn thành');
+                headers.push('Khâu (Job)', 'Thời lượng video (phút)', 'KPI được giao/Tuần (Lần chốt đầu)', 'Điều chỉnh trong tuần', 'KPI sau điều chỉnh', 'KPI hoàn thành/Tuần', 'Mức độ hoàn thành');
             }
             headers.push('', ''); // Cột % tháng đã merge hàng 2-3; Ghi chú để trống hàng 3
             
@@ -666,7 +726,9 @@ export default function KpiDashboard() {
 
                         let jobLabel = "-";
                         let tMins: string | number = tg.duration || 0;
-                        let giao: number | string = 0;
+                        let giao: number | string = "";
+                        let dieuChinh: number | string = "";
+                        let sauDieuChinh: number | string = 0;
                         let hoanThanh: number | string = 0;
                         let percentStr = "";
 
@@ -675,23 +737,30 @@ export default function KpiDashboard() {
                                 percentStr = `${weekKpi.percent || 0}%`;
                             }
 
+                            const adjustmentRecord = u.adjustments?.[w];
+                            const lineKey = getTargetKey(tg.channelName, tg.jobCategory, tg.duration, tg.isRework);
+                            const lineChange = adjustmentRecord?.lines?.find((line: any) => line.key === lineKey);
+                            // Nếu chưa chốt hoặc không khôi phục được snapshot, không đoán KPI gốc.
+                            if (adjustmentRecord?.baselineStatus === "AVAILABLE") {
+                                giao = lineChange?.originalCount ?? 0;
+                                // Điều chỉnh là công thức Excel: KPI sau chỉnh - KPI giao.
+                            }
                             if (tg.channelName === 'Chung' && tg.jobCategory === 'GENERAL') {
-                                giao = weekKpi.targetValue || 0;
+                                sauDieuChinh = weekKpi.targetValue || 0;
                                 hoanThanh = weekKpi.actualValue || 0;
+                                if (adjustmentRecord?.baselineStatus === "AVAILABLE") {
+                                    giao = adjustmentRecord.originalTargetValue ?? "";
+                                    // Công thức Excel sẽ tính lại theo hai ô trên cùng dòng.
+                                }
                             } else {
                                 if (weekKpi.targetDetails && weekKpi.targetDetails.length > 0) {
-                                    const detail = weekKpi.targetDetails.find((d: any) =>
-                                        (d.channelName || "Khác") === tg.channelName &&
-                                        normalizeJob(d.jobCategory || d.job || "GENERAL") === tg.jobCategory &&
-                                        Number(d.duration) === Number(tg.duration) &&
-                                        (tg.jobCategory === 'PUBLISH' ? true : Boolean(d.isRework) === Boolean(tg.isRework))
+                                    const matchedDetails = weekKpi.targetDetails.filter((d: any) =>
+                                        getTargetKey(d.channelName || "Khác", normalizeJob(d.jobCategory || d.job || "GENERAL"), Number(d.duration), Boolean(d.isRework)) === lineKey
                                     );
-                                    if (detail) {
-                                        giao = Number(detail.targetCount) || 0;
-                                        // API đã chạy Smart Filter: EDIT/PUBLISH cộng phút nối,
-                                        // ưu tiên đúng phút rồi fallback theo khâu/kênh.
-                                        // Không tự đếm lại log bằng so khớp phút tuyệt đối.
-                                        hoanThanh = Number(detail.actualCount) || 0;
+                                    if (matchedDetails.length > 0) {
+                                        // Gom các dòng trùng kênh / khâu / phút / loại bài.
+                                        sauDieuChinh = matchedDetails.reduce((sum: number, d: any) => sum + (Number(d.targetCount) || 0), 0);
+                                        hoanThanh = matchedDetails.reduce((sum: number, d: any) => sum + (Number(d.actualCount) || 0), 0);
                                     }
                                 }
 
@@ -724,7 +793,7 @@ export default function KpiDashboard() {
                             if (tg.isRework && tg.jobCategory !== 'PUBLISH') jobLabel += " (Sửa)";
                         }
 
-                        rowData.push(jobLabel, tMins, giao, hoanThanh, percentStr);
+                        rowData.push(jobLabel, tMins, giao, dieuChinh, sauDieuChinh, hoanThanh, percentStr);
                     }
 
                     // Đồng bộ API KPI tháng: tổng phút thực tế / tổng phút KPI giao.
@@ -750,6 +819,28 @@ export default function KpiDashboard() {
                     rowData.push(tIdx === 0 ? (u.userNote || "") : "");
 
                     const r = ws.addRow(rowData);
+                    // Điều chỉnh được tính bằng công thức, không lấy giá trị cố định từ API.
+                    // Cột mỗi tuần: [Job, Phút, KPI giao, Điều chỉnh, KPI sau chỉnh, Hoàn thành, %].
+                    weeksToExport.forEach((_, weekIndex) => {
+                        const weekColStart = 6 + weekIndex * 7;
+                        const originalCell = r.getCell(weekColStart + 2);
+                        const adjustmentCell = r.getCell(weekColStart + 3);
+                        const adjustedCell = r.getCell(weekColStart + 4);
+                        const original = originalCell.value;
+                        const adjusted = adjustedCell.value;
+
+                        // Giữ trống khi thiếu snapshot của lần chốt đầu, không suy đoán KPI gốc.
+                        if (typeof original !== 'number' || typeof adjusted !== 'number') {
+                            adjustmentCell.value = null;
+                            return;
+                        }
+
+                        adjustmentCell.value = {
+                            formula: `IF(OR(NOT(ISNUMBER(${originalCell.address})),NOT(ISNUMBER(${adjustedCell.address}))),"",${adjustedCell.address}-${originalCell.address})`,
+                            result: adjusted - original,
+                        };
+                        adjustmentCell.numFmt = '+0;-0;0';
+                    });
                     r.eachCell((cell, colNum) => {
                         cell.font = { name: 'Times New Roman', size: 11 };
                         cell.alignment = { vertical: 'middle', horizontal: 'center' };
@@ -766,28 +857,34 @@ export default function KpiDashboard() {
                             cell.alignment = { vertical: 'top', horizontal: 'left', wrapText: true };
                             cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFFFF' } };
                         } else if (colNum > 5 && colNum < finalColIndex) {
-                            const weekIndex = Math.floor((colNum - 6) / 5);
-                            const weekColIndex = (colNum - 6) % 5; 
-                            
-                            const colGiao = 6 + (weekIndex * 5) + 2; 
-                            const colHoanThanh = 6 + (weekIndex * 5) + 3;
+                            const weekIndex = Math.floor((colNum - 6) / 7);
+                            const weekColIndex = (colNum - 6) % 7;
+                            const colGiao = 6 + (weekIndex * 7) + 4; // KPI sau điều chỉnh
+                            const colHoanThanh = 6 + (weekIndex * 7) + 5;
                             
                             const valGiao = r.getCell(colGiao).value;
                             const valHoanThanh = r.getCell(colHoanThanh).value;
 
                             const isKhongLam = (!valGiao || valGiao === 0) && (!valHoanThanh || valHoanThanh === 0);
-                            const isPercentCol = weekColIndex === 4;
+                            const isPercentCol = weekColIndex === 6;
 
                             // TÔ NỀN
                             if (isKhongLam && !isPercentCol) {
                                 cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFCC9999' } }; 
-                                if (cell.value === 0 && (weekColIndex === 2 || weekColIndex === 3)) cell.value = ''; 
+                                if (cell.value === 0 && (weekColIndex === 5)) cell.value = ''; 
                             } else {
                                 if (uIdx % 2 === 0) {
                                     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2EFDA' } };
                                 } else {
                                     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD9E1F2' } };
                                 }
+                            }
+
+                            if (weekColIndex === 3 && cell.value && typeof cell.value === 'object' && 'result' in cell.value) {
+                                const diff = Number(cell.value.result) || 0;
+                                cell.font = { name: 'Times New Roman', size: 11, bold: true,
+                                    color: { argb: diff > 0 ? 'FF008000' : diff < 0 ? 'FFFF0000' : 'FF1E293B' } };
+                                cell.numFmt = '+0;-0;0';
                             }
 
                             // TÔ ĐỎ CHỮ %
@@ -833,7 +930,7 @@ export default function KpiDashboard() {
 
                     // 🚀 ĐÃ SỬA: CHUẨN XÁC CỘT % (CỘT SỐ 10, 15,...)
                     for (let i = 0; i < weeksToExport.length; i++) {
-                        const pCol = 5 + (i * 5) + 5; 
+                        const pCol = 5 + (i * 7) + 7; 
                         ws.mergeCells(startRow, pCol, startRow + numRows - 1, pCol);
                     }
                 }
