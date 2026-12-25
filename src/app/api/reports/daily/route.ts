@@ -3,6 +3,8 @@ import { prisma } from "@/lib/prisma";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth";
 import { TaskLogAction } from "@prisma/client";
+import { getCountedJob, selectKpiLogs } from "@/lib/kpi/engine";
+import { getPeriodRejections } from "@/lib/kpi/rejections";
 
 export const dynamic = "force-dynamic";
 
@@ -33,18 +35,6 @@ const REJECT_ACTIONS: TaskLogAction[] = [
     TaskLogAction.REJECT_EDIT,
 ];
 const REJECT_ACTION_SET: ReadonlySet<string> = new Set(REJECT_ACTIONS);
-
-function legacyProgressOnly(log: { jobCategory: string | null; details: string | null }): boolean {
-    const job = String(log.jobCategory || "").toUpperCase();
-    const details = String(log.details || "").toLowerCase();
-    // Cùng quy tắc với API PATCH Task: EDIT chỉ hoàn thành khi nộp Video Render,
-    // PUBLISH hoàn thành khi nộp Thumbnail HOẶC Link Video Đã Đăng (YT).
-    // Không coi DAILY_REPORT cũ từ Audio/PRJ là sản phẩm hoàn thành.
-    // Thumbnail thuộc PUBLISH; Thumbnail bị ghi nhầm EDIT trước đây không tính EDIT.
-    if (job === "EDIT") return !details.includes("video render");
-    if (job === "PUBLISH") return !(details.includes("đã đăng") || details.includes("publishlink") || details.includes("thumbnail") || details.includes("thumb"));
-    return false;
-}
 
 function displayLink(log: any, task: any): { name: string; url: string } {
     const detail = String(log.details || "").toLowerCase();
@@ -118,7 +108,7 @@ export async function GET(request: Request) {
             where: {
                 userId: { in: userIds },
                 createdAt: { gte: startDate, lte: endDate },
-                action: { in: ["DAILY_REPORT", "UPDATE_LINK", ...REJECT_ACTIONS] }
+                action: TaskLogAction.DAILY_REPORT
             },
             include: {
                 task: { select: {
@@ -132,6 +122,10 @@ export async function GET(request: Request) {
             orderBy: { createdAt: "asc" }
         }) : [];
 
+        // Reject phải được tìm bằng Task, không giới hạn người Reject là nhân sự sản xuất.
+        const rejectionLogs = await getPeriodRejections(
+            taskLogs.map(log => log.taskId), startDate, endDate
+        );
         const logsByUser = new Map<string, typeof taskLogs>();
         for (const log of taskLogs) {
             const list = logsByUser.get(log.userId) || [];
@@ -139,59 +133,29 @@ export async function GET(request: Request) {
             logsByUser.set(log.userId, list);
         }
 
-        // Reject may be issued by a manager who is NOT part of productionUsers.
-        // Query rejects for the displayed Tasks, regardless of the actor's userId.
-        const taskIds = [...new Set(taskLogs.map(log => log.taskId))];
-        const rejectionLogs = taskIds.length ? await prisma.taskLog.findMany({
-            where: {
-                taskId: { in: taskIds },
-                createdAt: { gte: startDate, lte: endDate },
-                action: { in: [...REJECT_ACTIONS] }
-            },
-            select: { taskId: true, jobCategory: true, action: true }
-        }) : [];
-
-        // Match existing /api/kpi behavior: reject a task/job reported in this period.
-        const rejected = new Set<string>();
-        for (const log of rejectionLogs) {
-            const action = String(log.action || "").toUpperCase();
-            if (!REJECT_ACTION_SET.has(action)) continue;
-            let job = String(log.jobCategory || "").toUpperCase();
-            if (!job || job === "GENERAL") {
-                job = action === "REJECT_CONTENT" ? "CONTENT" :
-                    action === "REJECT_ANIMATION" ? "ANIMATION" :
-                    action === "REJECT_EDIT" ? "EDIT" : "GENERAL";
-            }
-            rejected.add(`${log.taskId}_${job}`);
-        }
-
         const reportData = productionUsers.map(user => {
             const dailyReports: Record<string, DayReport> = {};
             const countedJobsByDay = new Map<string, Set<string>>();
             const seenLinksByDay = new Map<string, Set<string>>();
 
+            // Cùng bộ lọc và chống trùng với /api/kpi và Dashboard.
+            // Reject của quản lý được đưa vào Engine để loại bài đúng khâu.
+            const selected = selectKpiLogs([
+                ...(logsByUser.get(user.id) || []),
+                ...rejectionLogs,
+            ]);
+            const countedLogIds = new Set(selected.filter(log => log.isCounted).map(log => log.id));
+            // Vẫn hiển thị sản phẩm đã nộp dù đang Reject; nhưng KPI của nó = 0.
+            // Audio/Project và log sai khâu không xuất hiện trong danh sách sản phẩm.
             for (const log of logsByUser.get(user.id) || []) {
                 const task = log.task;
-                if (!task || String(log.details || "").includes("gỡ/xóa")) continue;
-
-                // Daily Report = sản phẩm đã nộp, không phải nhật ký dán link tiến độ.
-                // Loại UPDATE_LINK (Audio/Project...) và các DAILY_REPORT cũ do
-                // API trước đây từng tạo sai cho Audio / PRJ thô / PRJ chính.
-                // Thumbnail PUBLISH là sản phẩm hợp lệ, không bị lọc.
-                if (log.action !== TaskLogAction.DAILY_REPORT || legacyProgressOnly(log)) continue;
-
-                const date = dateKeyVN(log.createdAt);
+                const job = getCountedJob({ ...log, task: { isReject: false } });
+                if (!task || !job) continue;
+                const date = dateKeyVN(new Date(log.createdAt));
                 if (!dailyReports[date]) dailyReports[date] = { hasReported: true, kpiCount: 0, links: [] };
-
-                const category = String(log.jobCategory || "").toUpperCase();
-                const isCounted = log.action === "DAILY_REPORT" &&
-                    ["CONTENT", "EDIT", "ANIMATION", "PUBLISH"].includes(category) &&
-                    !task.isReject &&
-                    !rejected.has(`${task.id}_${category}`) && !rejected.has(`${task.id}_GENERAL`);
-
-                if (isCounted) {
+                if (countedLogIds.has(log.id)) {
                     if (!countedJobsByDay.has(date)) countedJobsByDay.set(date, new Set());
-                    countedJobsByDay.get(date)!.add(`${task.id}_${category}`);
+                    countedJobsByDay.get(date)!.add(`${task.id}_${job}_${user.id}`);
                 }
 
                 const { name, url } = displayLink(log, task);

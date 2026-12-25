@@ -1060,7 +1060,7 @@ export default function KpiDashboard() {
                     <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
                         {!isManager && (
                             <div className="flex-1 flex flex-col min-h-0">
-                                <KpiEmployeeDetail activeKpi={activeKpi} isLoading={isLoading} />
+                                <KpiEmployeeDetail activeKpi={activeKpi} isLoading={isLoading} onKpiDeleted={fetchKpiData} />
                             </div>
                         )}
 
@@ -1118,7 +1118,7 @@ export default function KpiDashboard() {
             )}
 
             {isManager && mainTab === 'KPI' && (
-                <KpiDrawer isOpen={isDrawerOpen} onClose={() => setIsDrawerOpen(false)} activeKpi={activeKpi} />
+                <KpiDrawer isOpen={isDrawerOpen} onClose={() => setIsDrawerOpen(false)} activeKpi={activeKpi} onKpiDeleted={fetchKpiData} />
             )}
         </div>
     );

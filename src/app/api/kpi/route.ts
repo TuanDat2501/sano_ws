@@ -2,37 +2,10 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { prisma } from "@/lib/prisma";
 import { authOptions } from "@/lib/auth";
+import { getWeekDateRangeByMonth, getAvailableWeeksInMonth } from "@/lib/kpi/dates";
+import { calculateKpiForUser } from "@/lib/kpi/engine";
 
 // 🚀 HÀM TÍNH TUẦN CHUẨN CẮT BIÊN THÁNG (Đồng bộ tuyệt đối với Lịch Việt Nam: Thứ 2 - Chủ Nhật)
-function getWeekDateRangeByMonth(year: number, month: number, weekNumber: number) {
-    // Dùng giờ trưa (12:00:00) để lấy đúng số ngày, tránh lệch múi giờ
-    const totalDays = new Date(year, month, 0, 12, 0, 0).getDate();
-    const firstDayOfMonth = new Date(year, month - 1, 1, 12, 0, 0);
-    const startDayOfWeek = firstDayOfMonth.getDay();
-
-    const isFirstDaySunday = startDayOfWeek === 0;
-
-    // Nếu mùng 1 là Chủ Nhật -> Tuần 1 bắt đầu từ mùng 2 (Thứ Hai) đến mùng 8 (Chủ Nhật)
-    let startDay = isFirstDaySunday ? 2 : 1;
-    let endDay = isFirstDaySunday ? 8 : 1 + (7 - startDayOfWeek);
-
-    if (weekNumber > 1) {
-        const firstWeekEnd = isFirstDaySunday ? 8 : 1 + (7 - startDayOfWeek);
-        startDay = firstWeekEnd + (weekNumber - 2) * 7 + 1;
-        endDay = startDay + 6;
-    }
-
-    endDay = Math.min(endDay, totalDays);
-
-    const pad = (num: number) => num.toString().padStart(2, '0');
-
-    // Ép cứng múi giờ Việt Nam (+07:00) cho truy vấn DB
-    const startOfWeek = new Date(`${year}-${pad(month)}-${pad(startDay)}T00:00:00+07:00`);
-    const endOfWeek = new Date(`${year}-${pad(month)}-${pad(endDay)}T23:59:59.999+07:00`);
-
-    return { start: startOfWeek, end: endOfWeek };
-}
-
 export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
@@ -106,151 +79,12 @@ export async function GET(req: Request) {
                 const kpiRecord = allKpis.find(k => k.userId === user.id);
                 const rawUserLogs = allLogs.filter(l => l.userId === user.id);
 
-                // ========================================================
-                // 🚀 BƯỚC 1: LỌC BỎ CÁC BÀI BỊ REJECT HOẶC YÊU CẦU LÀM LẠI
-                // ========================================================
-                const rejectedLogs = rawUserLogs.filter(log =>
-                    ["REJECT_TASK", "REJECT_CONTENT", "REJECT_ANIMATION", "REJECT_EDIT"].includes(String(log.action || "").toUpperCase())
-                );
-
-                const rejectedTaskJobs = new Set<string>();
-                rejectedLogs.forEach(rLog => {
-                    let rJobCategory = rLog.jobCategory;
-                    if (!rJobCategory) {
-                        if (rLog.action === "REJECT_CONTENT") rJobCategory = "CONTENT";
-                        else if (rLog.action === "REJECT_ANIMATION") rJobCategory = "ANIMATION";
-                        else if (rLog.action === "REJECT_EDIT") rJobCategory = "EDIT";
-                        else rJobCategory = "GENERAL";
-                    }
-                    rejectedTaskJobs.add(`${rLog.taskId}_${rJobCategory}`);
-                });
-
-                const validUserLogs = rawUserLogs.filter(log => {
-                    if (String(log.action || "").toUpperCase() !== "DAILY_REPORT") return false;
-
-                    // Chặn thẳng nếu task đang bị cờ isReject
-                    if (log.task?.isReject) return false;
-
-                    let currentJob = log.jobCategory;
-                    if (!currentJob) {
-                        const txt = String(log.details || "").toLowerCase();
-                        if (txt.includes("gán thủ công")) currentJob = "MANUAL";
-                        else if (txt.includes("kịch bản") || txt.includes("bố cục")) currentJob = "CONTENT";
-                        else if (txt.includes("prj thô") || txt.includes("link project") || txt.includes("audio") || txt.includes("âm thanh") || txt.includes("video render")) currentJob = "EDIT";
-                        else if (txt.includes("chuyển động")) currentJob = "ANIMATION";
-                        else if (txt.includes("đã đăng") || txt.includes("thumbnail")) currentJob = "PUBLISH";
-                        else currentJob = "GENERAL";
-                    }
-
-                    if (rejectedTaskJobs.has(`${log.taskId}_${currentJob}`) || rejectedTaskJobs.has(`${log.taskId}_GENERAL`)) {
-                        return false;
-                    }
-                    return true;
-                });
-
-                const mappedLogs = validUserLogs.map(log => ({ ...log, typeStr: "Báo cáo", isCounted: false }));
-                const uniqueTasks = new Map<string, any>();
-
-                mappedLogs.forEach(log => {
-                    if (!log.task) return;
-                    let jobCategory = (log as any).jobCategory;
-
-                    if (!jobCategory) {
-                        const combinedText = String(log.details || "").toLowerCase();
-                        if (combinedText.includes("gán thủ công")) jobCategory = "MANUAL";
-                        else if (combinedText.includes("kịch bản") || combinedText.includes("bố cục")) jobCategory = "CONTENT";
-                        else if (combinedText.includes("prj thô") || combinedText.includes("link project") || combinedText.includes("audio") || combinedText.includes("âm thanh") || combinedText.includes("video render")) jobCategory = "EDIT";
-                        else if (combinedText.includes("chuyển động")) jobCategory = "ANIMATION";
-                        else if (combinedText.includes("đã đăng") || combinedText.includes("thumbnail")) jobCategory = "PUBLISH";
-                        else jobCategory = "GENERAL";
-                    }
-
-                    if (jobCategory && jobCategory !== 'GENERAL') {
-                        const uniqueKey = jobCategory === 'MANUAL' ? `${log.id}_MANUAL` : `${log.taskId}_${jobCategory}`;
-                        if (!uniqueTasks.has(uniqueKey)) {
-                            uniqueTasks.set(uniqueKey, log.task);
-                            log.isCounted = true;
-                        }
-                    }
-                });
-
-                const allUserLogs = [...mappedLogs].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+                // KPI Engine: một nguồn tính KPI dùng chung với Dashboard.
+                const calculation = calculateKpiForUser(rawUserLogs, kpiRecord?.targetValue || 0, kpiRecord?.targetDetails);
+                const { percent, actualCount, targetDetails, totalTargetMinutes, totalActualMinutes } = calculation;
+                const allUserLogs = [...calculation.logs].sort((a, b) =>
+                    new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
                 const targetValue = kpiRecord?.targetValue || 0;
-                let targetDetails: any[] = [];
-                try { if (kpiRecord?.targetDetails) targetDetails = typeof kpiRecord.targetDetails === 'string' ? JSON.parse(kpiRecord.targetDetails) : kpiRecord.targetDetails; } catch (e) { }
-
-                let percent = 0;
-                let totalTargetMinutes = 0;
-                let totalActualMinutes = 0;
-                let actualCount = uniqueTasks.size;
-
-                if (targetDetails && targetDetails.length > 0) {
-                    // 1. Tính tổng số phút mục tiêu (Target)
-                    targetDetails.forEach(t => {
-                        t.actualCount = 0;
-                        t.actualMinutes = 0;
-                        totalTargetMinutes += (Number(t.targetCount) || 0) * (Number(t.duration) || 0);
-                    });
-
-                    // 2. Quét tất cả các task đã làm
-                    uniqueTasks.forEach((task, uniqueKey) => {
-                        const jobCategory = uniqueKey.split('_').pop() || 'CONTENT';
-                        const channelId = task.channel?.id;
-                        const isReworkTask = Boolean(task.isRework);
-                        const baseTaskDuration = Math.max(0, Number(task.duration) || 0);
-                        // EDIT được cộng đủ phút nối bài cũ, vẫn chỉ tính 1 bài/Task/khâu.
-                        // CONTENT, ANIMATION và PUBLISH giữ nguyên task.duration.
-                        const extraJoinedDuration =
-                            ['EDIT', 'PUBLISH'].includes(jobCategory)
-                                ? Math.max(0, Number(task.editExtraDuration) || 0)
-                                : 0;
-                        const actualTaskDuration =baseTaskDuration + extraJoinedDuration;
-
-                        // 🚀 BƯỚC 2: LỌC KPI THÔNG MINH (SMART FILTER CÂN CẢ 2 BÀI GIỐNG NHAU KHÁC PHÚT)
-                        const findSmartTarget = (isChannelSpecific: boolean) => {
-                            const baseFilter = (t: any) => {
-                                const matchChannel = isChannelSpecific ? (t.channelId === channelId) : (!t.channelId || t.channelId === "");
-                                const matchJob = (t.jobCategory || 'CONTENT') === jobCategory;
-
-                                // 🚀 ĐẶC QUYỀN QUẢN LÝ KÊNH: Bỏ qua kiểm tra Mới/Sửa, khớp tất cả
-                                const matchRework = jobCategory === 'PUBLISH' ? true : Boolean(t.isRework) === isReworkTask;
-
-                                return matchChannel && matchJob && matchRework;
-                            };
-
-                            let found = targetDetails.find(t => baseFilter(t) && Number(t.duration) === actualTaskDuration && (t.actualCount || 0) < Number(t.targetCount));
-                            if (!found) found = targetDetails.find(t => baseFilter(t) && Number(t.duration) === actualTaskDuration);
-                            if (!found) found = targetDetails.find(t => baseFilter(t) && (t.actualCount || 0) < Number(t.targetCount));
-                            if (!found) found = targetDetails.find(t => baseFilter(t));
-
-                            return found;
-                        };
-
-                        let matchedTarget = findSmartTarget(true);
-                        if (!matchedTarget) {
-                            matchedTarget = findSmartTarget(false);
-                        }
-
-                        // Thời lượng thực tế tính theo khâu: EDIT = duration + editExtraDuration.
-                        // target.duration chỉ là thời lượng tiêu chuẩn để tính số phút được giao.
-                        // Smart Filter ưu tiên khớp tổng phút EDIT; nếu không khớp vẫn fallback theo khâu/kênh.
-                        const realDuration = Math.max(0, actualTaskDuration);
-
-                        if (matchedTarget) {
-                            matchedTarget.actualCount = (matchedTarget.actualCount || 0) + 1;
-                            // Cộng đúng phút thực tế vào từng nhóm chỉ tiêu chi tiết.
-                            matchedTarget.actualMinutes = (matchedTarget.actualMinutes || 0) + realDuration;
-                        }
-
-                        // Bao gồm cả sản phẩm làm thêm không có chỉ tiêu tương ứng.
-                        totalActualMinutes += realDuration;
-                    });
-
-                    // 3. Tính % KPI (Tổng tiến độ) = Lấy Tổng Thực Tế / Tổng Mục Tiêu
-                    percent = totalTargetMinutes > 0 ? Math.round((totalActualMinutes / totalTargetMinutes) * 100) : 0;
-                } else {
-                    percent = targetValue > 0 ? Math.round((actualCount / targetValue) * 100) : 0;
-                }
 
                 return {
                     userId: user.id, fullName: user.fullName, role: user.role, teamName: user.team?.name || "Chưa có team",
@@ -271,7 +105,7 @@ export async function GET(req: Request) {
             const { start, end } = getWeekDateRangeByMonth(year, month, weekIndex);
             return NextResponse.json({ weekData: { year, month, weekIndex, startDate: start, endDate: end }, kpiList: kpiData });
         } else {
-            const totalWeeksInMonth = [1, 2, 3, 4, 5];
+            const totalWeeksInMonth = getAvailableWeeksInMonth(year, month);
             const allWeeksData = await Promise.all(totalWeeksInMonth.map(w => calculateKpiForWeek(w)));
 
             const monthlyKpiData = users.map(user => {
@@ -332,7 +166,7 @@ export async function GET(req: Request) {
             monthlyKpiData.sort((a, b) => b.percent - a.percent);
 
             const monthStart = getWeekDateRangeByMonth(year, month, 1).start;
-            const monthEnd = getWeekDateRangeByMonth(year, month, 5).end;
+            const monthEnd = getWeekDateRangeByMonth(year, month, totalWeeksInMonth[totalWeeksInMonth.length - 1]).end;
 
             return NextResponse.json({ weekData: { year, month, weekIndex: 0, startDate: monthStart, endDate: monthEnd }, kpiList: monthlyKpiData });
         }

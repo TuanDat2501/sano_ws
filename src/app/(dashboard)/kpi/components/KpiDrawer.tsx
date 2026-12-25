@@ -56,13 +56,27 @@ interface KpiDrawerProps {
     isOpen: boolean;
     onClose: () => void;
     activeKpi: any;
+    /** Làm mới KPI ở trang cha sau khi thu hồi báo cáo. */
+    onKpiDeleted?: () => void | Promise<void>;
 }
 
-export default function KpiDrawer({ isOpen, onClose, activeKpi }: KpiDrawerProps) {
+export default function KpiDrawer({ isOpen, onClose, activeKpi, onKpiDeleted }: KpiDrawerProps) {
     const { showToast } = useToast();
     const [mounted, setMounted] = useState(false);
     const [activeTab, setActiveTab] = useState<"detail" | "history">("detail");
     const historyLogs = getUnifiedHistory(activeKpi);
+
+    const handleKpiDeleted = async () => {
+        // Callback tùy chọn: trang KPI có thể refetch dữ liệu tại chỗ.
+        // Nếu trang cha chưa truyền callback, tải lại để cập nhật mọi bảng KPI.
+        if (onKpiDeleted) {
+            await onKpiDeleted();
+        } else {
+            window.location.reload();
+            return;
+        }
+        showToast("success", "Đã thu hồi KPI và cập nhật dữ liệu!");
+    };
 
     useEffect(() => setMounted(true), []);
 
@@ -179,7 +193,7 @@ Vào hệ thống cập nhật link nghiệm thu công việc lẹ lên nhé! �
                     {!activeKpi ? (
                         <div className="flex h-full items-center justify-center text-sm text-slate-400">Chưa có dữ liệu KPI để hiển thị.</div>
                     ) : activeTab === "detail" ? (
-                        <KpiEmployeeDetail activeKpi={activeKpi} isLoading={false} />
+                        <KpiEmployeeDetail key={String(activeKpi?.userId || "unknown")} activeKpi={activeKpi} isLoading={false} onKpiDeleted={handleKpiDeleted} />
                     ) : (
                         <section className="w-full space-y-3 text-left">
                             <div className="mb-3">

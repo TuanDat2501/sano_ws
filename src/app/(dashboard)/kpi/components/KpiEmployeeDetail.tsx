@@ -1,9 +1,71 @@
 "use client";
 
-import { CheckCircle2, Tv, Target, LayoutList, RefreshCw, ExternalLink } from "lucide-react";
+import { useEffect, useState } from "react";
+
+import { CheckCircle2, Tv, Target, LayoutList, RefreshCw, ExternalLink, Trash2, Loader2 } from "lucide-react";
 import { getProgressColor, InlineLoading } from "../utils";
 
-export default function KpiEmployeeDetail({ activeKpi, isLoading }: { activeKpi: any, isLoading: boolean }) {
+export default function KpiEmployeeDetail({ activeKpi, isLoading, onKpiDeleted }: { activeKpi: any, isLoading: boolean, onKpiDeleted?: () => void | Promise<void> }) {
+    const ownerId = String(activeKpi?.userId || "");
+    const [deletionPermission, setDeletionPermission] = useState<{ ownerId: string; allowed: boolean } | null>(null);
+    const [permissionError, setPermissionError] = useState<string | null>(null);
+    // Server xác định team và quyền quản lý dựa trên User.teamId, isTeamLeader, role.
+    // Không tin teamId truyền từ frontend; mặc định ẩn nút khi chưa kiểm tra xong.
+    useEffect(() => {
+        if (!ownerId) { setDeletionPermission(null); setPermissionError(null); return; }
+        const controller = new AbortController();
+        setDeletionPermission(null);
+        setPermissionError(null);
+        fetch(`/api/kpi/submissions/permissions?ownerId=${encodeURIComponent(ownerId)}`, {
+            cache: "no-store", signal: controller.signal,
+        })
+            .then(async response => {
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok) throw new Error(data.error || `Không thể kiểm tra quyền xóa KPI (HTTP ${response.status})`);
+                return data;
+            })
+            .then(data => {
+                if (!controller.signal.aborted) {
+                    setDeletionPermission({ ownerId, allowed: data.allowed === true });
+                    if (data.allowed !== true) setPermissionError("Tài khoản hiện tại chưa được API cấp quyền xóa KPI của nhân sự này.");
+                }
+            })
+            .catch((error) => {
+                if (!controller.signal.aborted) {
+                    setDeletionPermission({ ownerId, allowed: false });
+                    setPermissionError(error instanceof Error ? error.message : "Không kiểm tra được quyền xóa KPI");
+                }
+            });
+        return () => controller.abort();
+    }, [ownerId]);
+    const isCheckingDeletePermission = Boolean(ownerId && deletionPermission?.ownerId !== ownerId);
+    const canDeleteKpi = Boolean(deletionPermission?.ownerId === ownerId && deletionPermission.allowed);
+    const [deletingId, setDeletingId] = useState<string | null>(null);
+    const [deleteError, setDeleteError] = useState<string | null>(null);
+
+    const deleteSubmittedKpi = async (log: any) => {
+        if (!canDeleteKpi || deletingId) return;
+        const job = String(log.kpiJob || log.jobCategory || "");
+        const confirmed = window.confirm(
+            `Thu hồi KPI ${job} của sản phẩm "${log.task?.title || log.taskId}"?\n` +
+            `Các báo cáo trùng của cùng sản phẩm/khâu trong tuần cũng bị thu hồi.\n` +
+            `Task và link sản phẩm sẽ được giữ nguyên. Bạn có chắc chắn?`
+        );
+        if (!confirmed) return;
+        setDeleteError(null);
+        setDeletingId(log.id);
+        try {
+            const response = await fetch(`/api/kpi/submissions/${encodeURIComponent(log.id)}`, { method: "DELETE" });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(data.error || `Không thể thu hồi KPI (HTTP ${response.status})`);
+            if (onKpiDeleted) await onKpiDeleted();
+            else window.location.reload();
+        } catch (error) {
+            setDeleteError(error instanceof Error ? error.message : "Không thể thu hồi KPI");
+        } finally {
+            setDeletingId(null);
+        }
+    };
     
     // Chỉ lấy các báo cáo đã được API xác nhận hợp lệ, không đếm log trùng.
     const displayLogs = activeKpi?.logs?.filter((log: any) => log.isCounted) || [];
@@ -146,6 +208,19 @@ export default function KpiEmployeeDetail({ activeKpi, isLoading }: { activeKpi:
     const overallPercent = Math.max(0, Number(activeKpi?.percent) || 0);
     const formatNumber = (value: any) => (Number(value) || 0).toLocaleString("vi-VN");
 
+    // Chỉ hiển thị UI khi dữ liệu KPI và quyền xóa đều đã tải xong.
+    // Nếu API quyền gặp lỗi, vẫn hiển thị KPI ở chế độ không được xóa.
+    // Không dùng setTimeout/delay cố định, tránh hiển thị giao diện chưa đồng bộ.
+    if (isLoading || (ownerId && isCheckingDeletePermission)) {
+        return (
+            <div className="flex h-full min-h-[320px] w-full flex-col items-center justify-center gap-3 rounded-xl border border-slate-200 bg-white" role="status" aria-live="polite">
+                <Loader2 size={30} className="animate-spin text-blue-600" aria-hidden="true" />
+                <p className="text-sm font-semibold text-slate-700">Đang tải dữ liệu KPI...</p>
+                <p className="text-xs text-slate-400">Đang đồng bộ số liệu và quyền thao tác</p>
+            </div>
+        );
+    }
+
     return (
         <div className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto bg-slate-50/50 p-1 md:gap-4 md:p-2">
             {/* Tổng quan: chỉ số lớn, không dùng vòng tròn chiếm diện tích */}
@@ -241,6 +316,8 @@ export default function KpiEmployeeDetail({ activeKpi, isLoading }: { activeKpi:
                         <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-800"><LayoutList size={17} className="text-emerald-600" /> Sản phẩm đã nộp</h3>
                         <span className="rounded-md bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-500">{displayLogs.length} báo cáo hợp lệ</span>
                     </div>
+                    {permissionError && <p role="status" className="mx-4 mt-3 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-800">Không hiển thị nút xóa: {permissionError}</p>}
+                    {deleteError && <p role="alert" className="mx-4 mt-3 rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-700">{deleteError}</p>}
                     {isLoading ? <InlineLoading className="py-8" /> : displayLogs.length === 0 ? (
                         <p className="py-12 text-center text-sm text-slate-400">Chưa có sản phẩm hợp lệ.</p>
                     ) : (
@@ -265,6 +342,7 @@ export default function KpiEmployeeDetail({ activeKpi, isLoading }: { activeKpi:
                                                 <span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${badge.color}`}>{badge.text}</span>
                                                 {log.task?.isRework && <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-600">Sửa lại</span>}
                                                 <span className="ml-auto inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700"><CheckCircle2 size={12} /> Đã nộp</span>
+                                                {canDeleteKpi && <button type="button" onClick={() => deleteSubmittedKpi(log)} disabled={!canDeleteKpi || Boolean(deletingId)} title={isCheckingDeletePermission ? "Đang kiểm tra quyền xóa" : !canDeleteKpi ? "Bạn không có quyền xóa KPI này" : "Thu hồi báo cáo KPI"} className="inline-flex items-center gap-1 rounded-md border border-red-200 px-2 py-1 text-[11px] font-semibold text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40">{deletingId === log.id || isCheckingDeletePermission ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />} {isCheckingDeletePermission ? "Kiểm tra quyền" : "Xóa KPI"}</button>}
                                             </div>
                                         </div>
                                     );
@@ -272,7 +350,7 @@ export default function KpiEmployeeDetail({ activeKpi, isLoading }: { activeKpi:
                             </div>
                             <table className="hidden w-full min-w-[600px] table-fixed text-left md:table">
                                 <thead className="sticky top-0 z-10 bg-slate-50 text-[11px] font-bold text-slate-500">
-                                    <tr><th className="w-[42%] px-4 py-3">SẢN PHẨM</th><th className="w-[22%] px-3 py-3">KÊNH</th><th className="w-[13%] px-3 py-3 text-right">PHÚT</th><th className="w-[15%] px-3 py-3">NGÀY NỘP</th><th className="w-[8%] px-3 py-3 text-center">✓</th></tr>
+                                    <tr><th className="w-[42%] px-4 py-3">SẢN PHẨM</th><th className="w-[22%] px-3 py-3">KÊNH</th><th className="w-[13%] px-3 py-3 text-right">PHÚT</th><th className="w-[15%] px-3 py-3">NGÀY NỘP</th><th className="w-[8%] px-3 py-3 text-center">✓</th><th className="w-[11%] px-3 py-3 text-center">THAO TÁC</th></tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-100">
                                     {displayLogs.map((log: any) => {
@@ -295,6 +373,7 @@ export default function KpiEmployeeDetail({ activeKpi, isLoading }: { activeKpi:
                                                 </td>
                                                 <td className="px-3 py-3 align-top text-xs text-slate-500"><span className="block">{new Date(log.createdAt).toLocaleDateString('vi-VN')}</span><span className="text-[10px]">{new Date(log.createdAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}</span></td>
                                                 <td className="px-3 py-3 text-center align-top"><CheckCircle2 size={16} className="mx-auto text-emerald-600" aria-label="Đã nộp" /></td>
+                                                {canDeleteKpi && <td className="px-3 py-3 text-center align-top"><button type="button" onClick={() => deleteSubmittedKpi(log)} disabled={!canDeleteKpi || Boolean(deletingId)} title={isCheckingDeletePermission ? "Đang kiểm tra quyền xóa" : !canDeleteKpi ? "Bạn không có quyền xóa KPI này" : "Thu hồi báo cáo KPI"} className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2 py-1 text-xs font-semibold text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40">{deletingId === log.id || isCheckingDeletePermission ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />} {isCheckingDeletePermission ? "Đang kiểm tra" : ""}</button></td>}
                                             </tr>
                                         );
                                     })}

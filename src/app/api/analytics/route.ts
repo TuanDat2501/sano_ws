@@ -2,33 +2,9 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-
-// 🚀 HÀM TÍNH TUẦN CHUẨN CẮT BIÊN THÁNG (Đồng bộ tuyệt đối với Lịch Việt Nam: Thứ 2 - Chủ Nhật, ép múi giờ +07:00)
-function getWeekDateRangeByMonth(year: number, month: number, weekNumber: number) {
-    const totalDays = new Date(year, month, 0, 12, 0, 0).getDate();
-    const firstDayOfMonth = new Date(year, month - 1, 1, 12, 0, 0);
-    const startDayOfWeek = firstDayOfMonth.getDay();
-
-    const isFirstDaySunday = startDayOfWeek === 0;
-
-    let startDay = isFirstDaySunday ? 2 : 1;
-    let endDay = isFirstDaySunday ? 8 : 1 + (7 - startDayOfWeek);
-
-    if (weekNumber > 1) {
-        const firstWeekEnd = isFirstDaySunday ? 8 : 1 + (7 - startDayOfWeek);
-        startDay = firstWeekEnd + (weekNumber - 2) * 7 + 1;
-        endDay = startDay + 6;
-    }
-
-    endDay = Math.min(endDay, totalDays);
-
-    const pad = (num: number) => num.toString().padStart(2, '0');
-
-    const startOfWeek = new Date(`${year}-${pad(month)}-${pad(startDay)}T00:00:00+07:00`);
-    const endOfWeek = new Date(`${year}-${pad(month)}-${pad(endDay)}T23:59:59.999+07:00`);
-
-    return { start: startOfWeek, end: endOfWeek };
-}
+import { calculateKpiForUser } from "@/lib/kpi/engine";
+import { getWeekDateRangeByMonth, getAvailableWeeksInMonth } from "@/lib/kpi/dates";
+import { getPeriodRejections } from "@/lib/kpi/rejections";
 
 export const dynamic = "force-dynamic";
 
@@ -67,6 +43,10 @@ export async function GET(req: Request) {
         const kpiWeek = parseInt(searchParams.get("kpiW") || "0");
         const teamId = searchParams.get("team") || "ALL";
 
+        const availableWeeks = getAvailableWeeksInMonth(kpiYear, kpiMonth);
+        if (!availableWeeks.length || (kpiWeek !== 0 && !availableWeeks.includes(kpiWeek))) {
+            return NextResponse.json({ error: "Tuần KPI không hợp lệ" }, { status: 400 });
+        }
         let kpiStartDate: Date;
         let kpiEndDate: Date;
 
@@ -76,7 +56,7 @@ export async function GET(req: Request) {
             kpiEndDate = end;
         } else {
             kpiStartDate = getWeekDateRangeByMonth(kpiYear, kpiMonth, 1).start;
-            kpiEndDate = getWeekDateRangeByMonth(kpiYear, kpiMonth, 5).end;
+            kpiEndDate = getWeekDateRangeByMonth(kpiYear, kpiMonth, availableWeeks[availableWeeks.length - 1]).end;
         }
 
         const teamFilter = teamId !== "ALL" ? { teamId } : {};
@@ -266,104 +246,42 @@ export async function GET(req: Request) {
         taskStatusCounts.forEach((t: any) => { if (rawFunnel[t.status] !== undefined) rawFunnel[t.status] = t._count.id; });
         const taskFunnel = funnelOrder.map(status => ({ name: statusMapVi[status], value: rawFunnel[status] }));
 
-        // ========================================================
-        // 🚀 KHỐI 3: TÍNH KPI NHÂN SỰ ĐỒNG BỘ 100% VỚI /api/kpi
-        // ========================================================
-        const detectJobCategory = (log: any) => {
-            if (log.jobCategory) return log.jobCategory;
-            const txt = String(log.details || "").toLowerCase();
-            if (txt.includes("gán thủ công")) return "MANUAL";
-            if (txt.includes("kịch bản") || txt.includes("bố cục")) return "CONTENT";
-            if (txt.includes("prj thô") || txt.includes("link project") || txt.includes("audio") || txt.includes("âm thanh") || txt.includes("video render")) return "EDIT";
-            if (txt.includes("chuyển động")) return "ANIMATION";
-            if (txt.includes("đã đăng") || txt.includes("thumbnail")) return "PUBLISH";
-            return "GENERAL";
-        };
-
+        // KPI V2: bỏ các nhánh tự phân loại log tại Analytics.
+        // Truy vấn Reject theo Task để tính cả quản lý khác người nộp.
+        const rejectionLogs = await getPeriodRejections(
+            taskLogsPeriod.map(log => log.taskId), kpiStartDate, kpiEndDate
+        );
+        const logsByUser = new Map<string, typeof taskLogsPeriod>();
+        for (const log of taskLogsPeriod) {
+            const list = logsByUser.get(log.userId) || [];
+            list.push(log);
+            logsByUser.set(log.userId, list);
+        }
+        const kpiByUserWeek = new Map<string, (typeof kpisPeriod)[number]>();
+        for (const kpi of kpisPeriod) kpiByUserWeek.set(`${kpi.userId}_${kpi.weekNumber}`, kpi);
+        const weeksToCalc = kpiWeek > 0 ? [kpiWeek] : availableWeeks;
         const calculateUserWeekKpi = (userId: string, targetWeek: number) => {
             const { start, end } = getWeekDateRangeByMonth(kpiYear, kpiMonth, targetWeek);
-            const kpiRecord = kpisPeriod.find(k => k.userId === userId && k.weekNumber === targetWeek);
-            const rawUserLogs = taskLogsPeriod.filter(l => {
-                if (l.userId !== userId) return false;
-                const t = new Date(l.createdAt).getTime();
-                return t >= start.getTime() && t <= end.getTime();
-            });
-
-            // 1. Lọc bỏ các bài bị Reject
-            const rejectedLogs = rawUserLogs.filter(log =>
-                ["REJECT_TASK", "REJECT_CONTENT", "REJECT_ANIMATION", "REJECT_EDIT"].includes(String(log.action || "").toUpperCase())
+            const weekLogs = (logsByUser.get(userId) || []).filter(log =>
+                log.createdAt >= start && log.createdAt <= end
             );
-
-            const rejectedTaskJobs = new Set<string>();
-            rejectedLogs.forEach(rLog => {
-                let rJobCategory = rLog.jobCategory;
-                if (!rJobCategory) {
-                    if (rLog.action === "REJECT_CONTENT") rJobCategory = "CONTENT";
-                    else if (rLog.action === "REJECT_ANIMATION") rJobCategory = "ANIMATION";
-                    else if (rLog.action === "REJECT_EDIT") rJobCategory = "EDIT";
-                    else rJobCategory = "GENERAL";
-                }
-                rejectedTaskJobs.add(`${rLog.taskId}_${rJobCategory}`);
-            });
-
-            const validUserLogs = rawUserLogs.filter(log => {
-                if (String(log.action || "").toUpperCase() !== "DAILY_REPORT") return false;
-                if (log.task?.isReject) return false;
-
-                const currentJob = detectJobCategory(log);
-                if (rejectedTaskJobs.has(`${log.taskId}_${currentJob}`) || rejectedTaskJobs.has(`${log.taskId}_GENERAL`)) {
-                    return false;
-                }
-                return true;
-            });
-
-            // 2. Chống đếm trùng + tách riêng MANUAL
-            const uniqueTasks = new Map<string, { task: any; jobCategory: string }>();
-            validUserLogs.forEach(log => {
-                if (!log.task) return;
-                const jobCategory = detectJobCategory(log);
-                if (jobCategory && jobCategory !== "GENERAL") {
-                    const uniqueKey = jobCategory === "MANUAL" ? `${log.id}_MANUAL` : `${log.taskId}_${jobCategory}`;
-                    if (!uniqueTasks.has(uniqueKey)) {
-                        uniqueTasks.set(uniqueKey, { task: log.task, jobCategory });
-                    }
-                }
-            });
-
-            const targetValue = kpiRecord?.targetValue || 0;
-            let targetDetails: any[] = [];
-            try {
-                if (kpiRecord?.targetDetails) {
-                    targetDetails = typeof kpiRecord.targetDetails === "string"
-                        ? JSON.parse(kpiRecord.targetDetails)
-                        : kpiRecord.targetDetails;
-                }
-            } catch (e) {}
-
-            let totalTargetMinutes = 0;
-            let totalActualMinutes = 0;
-            const actualCount = uniqueTasks.size;
-
-            if (targetDetails && targetDetails.length > 0) {
-                targetDetails.forEach(t => {
-                    totalTargetMinutes += (Number(t.targetCount) || 0) * (Number(t.duration) || 0);
-                });
-
-                uniqueTasks.forEach(({ task, jobCategory }) => {
-                    const baseMinutes = Math.max(0, Number(task.duration) || 0);
-                    // Giống /api/kpi: EDIT và PUBLISH tính cả thời lượng nối bài cũ,
-                    // nhưng vẫn chỉ tính một bài cho mỗi Task/khâu.
-                    const extraMinutes = jobCategory === "EDIT" || jobCategory === "PUBLISH"
-                        ? Math.max(0, Number(task.editExtraDuration) || 0)
-                        : 0;
-                    totalActualMinutes += baseMinutes + extraMinutes;
-                });
-            }
-
-            return { targetValue, actualCount, totalTargetMinutes, totalActualMinutes };
+            const weekRejections = rejectionLogs.filter(log =>
+                new Date(log.createdAt) >= start && new Date(log.createdAt) <= end
+            );
+            const record = kpiByUserWeek.get(`${userId}_${targetWeek}`);
+            const result = calculateKpiForUser(
+                [...weekLogs, ...weekRejections],
+                record?.targetValue || 0,
+                record?.targetDetails,
+                { position: users.find(user => user.id === userId)?.role ?? null }
+            );
+            return {
+                targetValue: record?.targetValue || 0,
+                actualCount: result.actualCount,
+                totalTargetMinutes: result.totalTargetMinutes,
+                totalActualMinutes: result.totalActualMinutes,
+            };
         };
-
-        const weeksToCalc = kpiWeek > 0 ? [kpiWeek] : [1, 2, 3, 4, 5];
 
         const hrGrid = users
             .filter(u => u.isActive)
