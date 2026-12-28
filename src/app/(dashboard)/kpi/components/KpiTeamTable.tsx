@@ -674,7 +674,11 @@ export default function KpiTeamTable({
                                 const hideCreated = canShowHistory
                                     && hideCreatedForCurrentMonday(Number(year), Number(month), Number(week));
                                 const kpiHistory: KpiHistoryEntry[] = (Array.isArray(user.kpiHistory) ? user.kpiHistory : [])
-                                    .filter((h: any) => h && typeof h === "object" && !(hideCreated && h.action === "CREATED"))
+                                    .filter((h: any) =>
+                                        h && typeof h === "object" &&
+                                        !["LOCKED", "UNLOCKED"].includes(String(h.action || "").toUpperCase()) &&
+                                        !(hideCreated && h.action === "CREATED")
+                                    )
                                     .sort((a: KpiHistoryEntry, b: KpiHistoryEntry) =>
                                         new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
                                     );
