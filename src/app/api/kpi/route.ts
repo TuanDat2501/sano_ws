@@ -280,7 +280,7 @@ export async function POST(req: Request) {
 
         const isAdminOrHR = ["ADMIN", "BAN_GIAM_DOC", "HR"].includes(currentUser?.role);
         const editorId = String(currentUser.id || "");
-        const editorName = String(currentUser.fullName || "Hệ thống");
+        const editorName = String(currentUser.name || "Hệ thống");
 
         // Transaction giúp ghi KPI và lịch sử cùng thành công hoặc cùng rollback.
         // Nếu có nhiều request ghi đồng thời cho cùng KPI, nên dùng isolation Serializable/optimistic version.
