@@ -101,24 +101,6 @@ const summarizeHistoryChanges = (changes: string[]): string[] => {
     });
 };
 
-// Chỉ ẩn CREATED trong thứ Hai của tuần hiện tại SAU KHI kỳ KPI đã từng được chốt.
-// Toàn bộ lịch sử chỉ được hiển thị khi kỳ KPI đã từng được chốt.
-// Không xóa hoặc chỉnh sửa bản ghi lịch sử trong database.
-const hideCreatedForCurrentMonday = (year: number, month: number, week: number) => {
-    if (week < 1 || week > 5) return false;
-    const parts = new Intl.DateTimeFormat("en-US", {
-        timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "numeric", day: "numeric"
-    }).formatToParts(new Date());
-    const value = (type: string) => Number(parts.find(p => p.type === type)?.value || 0);
-    const y = value("year"), m = value("month"), d = value("day");
-    if (y !== year || m !== month || new Date(Date.UTC(y, m - 1, d)).getUTCDay() !== 1) return false;
-    const firstWeekday = new Date(Date.UTC(year, month - 1, 1)).getUTCDay();
-    const firstEnd = firstWeekday === 0 ? 8 : 1 + (7 - firstWeekday);
-    const start = week === 1 ? (firstWeekday === 0 ? 2 : 1) : firstEnd + (week - 2) * 7 + 1;
-    const end = week === 1 ? firstEnd : Math.min(firstEnd + (week - 1) * 7, new Date(Date.UTC(year, month, 0)).getUTCDate());
-    return d >= start && d <= end;
-};
-
 // Một dòng tóm tắt trong bảng; bấm để xem toàn bộ thay đổi mà không mất dữ liệu.
 const HistoryEntryCard = ({ entry, latest = false }: { entry: KpiHistoryEntry; latest?: boolean }) => {
     const changes = getHistoryChanges(entry.changes);
@@ -671,13 +653,10 @@ export default function KpiTeamTable({
                                 // Chưa chốt lần đầu: ẩn TOÀN BỘ lịch sử trên UI (không xóa DB).
                                 // Đã từng chốt rồi mở khóa: vẫn hiển thị lịch sử.
                                 const canShowHistory = Boolean(user.isLocked || user.hasBeenLocked);
-                                const hideCreated = canShowHistory
-                                    && hideCreatedForCurrentMonday(Number(year), Number(month), Number(week));
                                 const kpiHistory: KpiHistoryEntry[] = (Array.isArray(user.kpiHistory) ? user.kpiHistory : [])
                                     .filter((h: any) =>
                                         h && typeof h === "object" &&
-                                        !["LOCKED", "UNLOCKED"].includes(String(h.action || "").toUpperCase()) &&
-                                        !(hideCreated && h.action === "CREATED")
+                                        !["LOCKED", "UNLOCKED", "CREATED"].includes(String(h.action || "").toUpperCase())
                                     )
                                     .sort((a: KpiHistoryEntry, b: KpiHistoryEntry) =>
                                         new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
