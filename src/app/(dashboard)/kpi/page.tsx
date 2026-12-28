@@ -407,27 +407,29 @@ export default function KpiDashboard() {
                 });
             });
 
-            const users = Array.from(userMap.values());
+            // Chỉ xuất các chỉ tiêu theo kênh/khâu thực tế.
+            // Dòng "Chung / GENERAL" là dòng tổng hợp, không có trong giao KPI chi tiết.
+            // Xóa cả dòng Chung nếu được tạo từ snapshot cũ, và KHÔNG tự sinh dòng mới
+            // khi một tuần không có targetDetails.
+            for (const u of userMap.values()) {
+                for (const [key, target] of u.targets.entries()) {
+                    if (
+                        String(target.channelName || '').trim().toLocaleLowerCase('vi') === 'chung' &&
+                        String(target.jobCategory || '').toUpperCase() === 'GENERAL'
+                    ) {
+                        u.targets.delete(key);
+                    }
+                }
+            }
+
+            // Người không có dòng KPI chi tiết nào sẽ không có dòng trống trong Excel.
+            const users = Array.from(userMap.values()).filter((u: any) => u.targets.size > 0);
 
             if (users.length === 0) {
-                showToast("error", "Không có dữ liệu trong tháng này.");
+                showToast("error", "Không có chỉ tiêu KPI chi tiết để xuất trong tháng này.");
                 setIsExporting(false);
                 return;
             }
-
-            users.forEach(u => {
-                // Một tuần không có targetDetails vẫn cần một dòng tổng, ngay cả khi
-                // các tuần khác trong tháng có target chi tiết.
-                const needsGeneral = u.targets.size === 0 || weeksToExport.some(w =>
-                    !u.weeks[w]?.targetDetails?.length
-                );
-                if (needsGeneral) {
-                    const key = getTargetKey('Chung', 'GENERAL', 0, false);
-                    if (!u.targets.has(key)) {
-                        u.targets.set(key, { channelName: 'Chung', jobCategory: 'GENERAL', duration: 0, isRework: false });
-                    }
-                }
-            });
 
             // SẮP XẾP THEO CỤM KÊNH TRONG TỪNG TEAM.
             // Không chỉ so sánh người đứng trước: tối ưu khoảng cách của TẤT CẢ

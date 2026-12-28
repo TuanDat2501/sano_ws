@@ -66,6 +66,10 @@ export default function DailyReportPage() {
     const [focusedCol, setFocusedCol] = useState<number | null>(null);
     const [selectedCell, setSelectedCell] = useState<{ user: any, date: Date, links: any[] } | null>(null);
 
+    // Số hiển thị và thống kê đều lấy từ KPI Engine, không hiển thị lượt nộp lại riêng.
+    const getNewSubmissionCount = (dayData: any): number =>
+        Math.max(0, Number(dayData?.kpiCount) || 0);
+
     useEffect(() => {
         setIsMounted(true);
     }, []);
@@ -142,7 +146,7 @@ export default function DailyReportPage() {
             let reported = 0;
             let missing = 0;
             filteredUsers.forEach(user => {
-                if (user.dailyReports?.[dateKey]?.hasReported) {
+                if (getNewSubmissionCount(user.dailyReports?.[dateKey]) > 0) {
                     reported++;
                 } else {
                     missing++;
@@ -208,10 +212,8 @@ export default function DailyReportPage() {
                     const dateKey = day.toISOString().split('T')[0];
                     const dayData = user.dailyReports?.[dateKey];
                     
-                    // 🚀 ĐÃ SỬA: Lấy chiều dài của mảng links thay vì đếm taskId (Set)
-                    const countToExport = dayData?.kpiCount || (dayData?.hasReported ? 1 : 0);
-                    
-                    rowData[`d_${dateKey}`] = dayData?.hasReported ? countToExport : '-';
+                    const count = getNewSubmissionCount(dayData);
+                    rowData[`d_${dateKey}`] = count > 0 ? count : '-';
                 });
 
                 worksheet.addRow(rowData);
@@ -241,8 +243,11 @@ export default function DailyReportPage() {
                         cell.alignment = { vertical: 'middle', horizontal: colNumber > 3 ? 'center' : 'left' };
                         
                         if (colNumber > 3) {
-                            if (cell.value !== '-' && Number(cell.value) > 0) cell.font = { color: { argb: 'FF10B981' }, bold: true }; 
-                            else cell.font = { color: { argb: 'FF94A3B8' }, bold: true }; 
+                            if (cell.value !== '-' && Number(cell.value) > 0) {
+                                cell.font = { color: { argb: 'FF10B981' }, bold: true };
+                            } else {
+                                cell.font = { color: { argb: 'FF94A3B8' }, bold: true };
+                            } 
                         }
                     });
                 }
@@ -420,10 +425,7 @@ export default function DailyReportPage() {
                                             {tableDays.map((day, idx) => {
                                                 const dateKey = day.toISOString().split('T')[0];
                                                 const dayData = user.dailyReports?.[dateKey]; 
-                                                const hasReported = dayData?.hasReported;
-                                                
-                                                // 🚀 ĐÃ SỬA: Lấy độ dài (length) của mảng link thay vì Set()
-                                                const countToDisplay = dayData?.kpiCount || (hasReported ? 1 : 0);
+                                                const countToDisplay = getNewSubmissionCount(dayData);
 
                                                 return (
                                                     <td 
@@ -432,11 +434,11 @@ export default function DailyReportPage() {
                                                         onMouseEnter={() => setFocusedCol(idx)}
                                                         onMouseLeave={() => setFocusedCol(null)}
                                                     >
-                                                        {hasReported ? (
-                                                            <button 
-                                                                onClick={() => setSelectedCell({ user, date: day, links: dayData.links || [] })}
+                                                        {countToDisplay > 0 ? (
+                                                            <button
+                                                                onClick={() => setSelectedCell({ user, date: day, links: dayData?.links || [] })}
                                                                 className="w-5 h-5 md:w-6 md:h-6 mx-auto bg-violet-100 rounded flex items-center justify-center cursor-pointer hover:bg-violet-200 hover:scale-110 transition-all shadow-sm border border-violet-200 group/btn relative"
-                                                                title="Xem chi tiết báo cáo"
+                                                                title={`${countToDisplay} báo cáo được KPI Engine tính`}
                                                             >
                                                                 <span className="text-violet-700 font-black text-[10px] md:text-xs leading-none mt-px">{countToDisplay}</span>
                                                             </button>
@@ -543,6 +545,9 @@ export default function DailyReportPage() {
                                                         <span className={`px-2.5 py-1 text-[10px] md:text-[11px] font-black uppercase tracking-widest rounded-lg shrink-0 w-24 text-center shadow-sm ${badgeStyle}`}>
                                                             {type}
                                                         </span>
+                                                        {link.isResubmission === true && (
+                                                            <span className="shrink-0 rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] font-black text-amber-700">NỘP LẠI LINK</span>
+                                                        )}
                                                         
                                                         <div className="flex flex-col gap-1 min-w-0 flex-1">
                                                             <span className="text-sm font-bold text-slate-800 group-hover:text-blue-600 truncate leading-snug">
