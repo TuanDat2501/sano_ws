@@ -656,7 +656,7 @@ export default function KpiTeamTable({
                                 const kpiHistory: KpiHistoryEntry[] = (Array.isArray(user.kpiHistory) ? user.kpiHistory : [])
                                     .filter((h: any) =>
                                         h && typeof h === "object" &&
-                                        !["LOCKED", "UNLOCKED", "CREATED"].includes(String(h.action || "").toUpperCase())
+                                        !["LOCKED", "UNLOCKED", "CREATED","PRELOCK_EDIT"].includes(String(h.action || "").toUpperCase())
                                     )
                                     .sort((a: KpiHistoryEntry, b: KpiHistoryEntry) =>
                                         new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
