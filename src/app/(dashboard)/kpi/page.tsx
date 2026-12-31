@@ -1035,6 +1035,21 @@ export default function KpiDashboard() {
                             )}
 
                             <div className="flex items-center gap-1 px-2 md:px-3 border-r border-slate-200 shrink-0">
+                                <span className="text-[10px] md:text-sm font-bold text-slate-500">Năm:</span>
+                                <select
+                                    aria-label="Lọc KPI theo năm"
+                                    className="bg-transparent text-xs md:text-sm font-black text-slate-800 outline-none cursor-pointer"
+                                    value={selectedYear}
+                                    onChange={(e) => setSelectedYear(Number(e.target.value))}
+                                >
+                                    {Array.from(
+                                        { length: Math.max(1, currentInfo.year + 2 - 2020) },
+                                        (_, i) => currentInfo.year + 1 - i
+                                    ).map(y => <option key={y} value={y}>{y}</option>)}
+                                </select>
+                            </div>
+
+                            <div className="flex items-center gap-1 px-2 md:px-3 border-r border-slate-200 shrink-0">
                                 <span className="text-[10px] md:text-sm font-bold text-slate-500">Tháng:</span>
                                 <select className="bg-transparent text-xs md:text-sm font-black text-slate-800 outline-none cursor-pointer" value={selectedMonth} onChange={(e) => setSelectedMonth(Number(e.target.value))}>
                                     {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(m => <option key={m} value={m}>T{m}</option>)}
